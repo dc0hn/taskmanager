@@ -429,11 +429,8 @@ pub fn run() {
     // over the same day stats — each recomputing a day the other has just changed. The
     // second launch focuses the existing window instead.
     .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-      use tauri::Manager;
-      if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-      }
+      // `show_main`, not just focus: the running window may be closed to the menu bar.
+      show_main(app);
     }))
     .setup(|app| {
       if cfg!(debug_assertions) {
@@ -513,6 +510,14 @@ pub fn run() {
       set_reminders,
       reset_fired
     ])
-    .run(tauri::generate_context!())
-    .expect("error while running tauri application");
+    .build(tauri::generate_context!())
+    .expect("error while running tauri application")
+    .run(|_app, _event| {
+      // Clicking the Dock icon. Closing only hides the window, and macOS does not bring
+      // a hidden window back by itself.
+      #[cfg(target_os = "macos")]
+      if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = _event {
+        show_main(_app);
+      }
+    });
 }
