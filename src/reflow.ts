@@ -275,14 +275,57 @@ function freedInterval(
 }
 
 /**
+ * Dragging an entry down onto one that follows it back-to-back: they change places.
+ *
+ * Everything passed slides up by the dragged entry's length and it lands straight after
+ * them, so the same entries fill exactly the same stretch of the day and nothing below is
+ * touched. Making room instead pushed the neighbour down and left a hole where the entry
+ * had been.
+ *
+ * Returns null when this is not a swap: nothing was passed, or the drop was beyond the run.
+ */
+function swapDown(target: Block, others: Block[], start: number): ReflowOutcome | null {
+  const passed: Block[] = [];
+  let edge = target.end;
+  for (const b of others.filter((x) => x.start >= target.end).sort(byStart)) {
+    if (b.start > start || b.start - edge > ADJACENCY_TOLERANCE || isImmovable(b)) break;
+    passed.push(b);
+    edge = b.end;
+  }
+  if (passed.length === 0 || start >= edge) return null;
+
+  // A day that already holds an overlap has something else in this stretch. Leave it to
+  // the ordinary path, which untangles it.
+  const ids = new Set(passed.map((b) => b.id));
+  const inTheWay = others.some(
+    (b) => !ids.has(b.id) && overlaps(target.start, edge, b.start, b.end)
+  );
+  if (inTheWay) return null;
+
+  const length = target.end - target.start;
+  const blocks = [
+    ...others.map((b) =>
+      ids.has(b.id) ? { ...b, start: b.start - length, end: b.end - length } : b
+    ),
+    { ...target, start: edge - length, end: edge },
+  ].sort(byStart);
+  // No spill to report: the day ends exactly when it did before.
+  return { ok: true, blocks, movedIds: [...ids], spillMinutes: 0 };
+}
+
+/**
  * Move or resize a block already on this day, making room and closing up behind.
+ *
+ * `swap` is for a drag, where dropping one entry on the next means "after that one". A
+ * time typed into the editor means that time, so it is left off there.
  */
 export function reflowPlace(
   blocks: Block[],
   id: string,
   start: number,
   end: number,
-  workingEnd: number
+  workingEnd: number,
+  swap = false
 ): ReflowOutcome {
   const target = blocks.find((b) => b.id === id);
   if (!target) {
@@ -309,6 +352,12 @@ export function reflowPlace(
   }
 
   const others = blocks.filter((b) => b.id !== id);
+
+  // A pinned or completed entry is about its time, so it lands exactly where it is put.
+  if (swap && start > target.start && !isImmovable(target)) {
+    const swapped = swapDown(target, others, start);
+    if (swapped) return swapped;
+  }
 
   // 1) Make room at the destination.
   const pushed = placeAround(others, start, end);

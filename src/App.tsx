@@ -2858,7 +2858,7 @@ export default function App() {
    * edits (title, category, completion) just patch.
    */
   const handleChangeBlock = useCallback(
-    (day: string, id: string, patch: Partial<Block>) => {
+    (day: string, id: string, patch: Partial<Block>, swap = false) => {
       const geometric = patch.start != null || patch.end != null;
 
       // A move and a resize are different motions and the study must not conflate
@@ -2895,7 +2895,7 @@ export default function App() {
 
       const start = patch.start ?? current.start;
       const end = patch.end ?? current.end;
-      const outcome = reflowPlace(plan.blocks, id, start, end, settings.workingEnd);
+      const outcome = reflowPlace(plan.blocks, id, start, end, settings.workingEnd, swap);
 
       if (!outcome.ok) {
         if (outcome.message) setToast(outcome.message);

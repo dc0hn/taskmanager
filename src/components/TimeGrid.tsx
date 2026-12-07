@@ -39,7 +39,8 @@ export interface TimeGridProps {
   workingEnd: number;
   /** Bumped by the caller after a rebuild, to re-run the entry animation. */
   buildPulse: number;
-  onChangeBlock: (date: string, id: string, patch: Partial<Block>) => void;
+  /** `swap` is set for a whole-block drag. See `reflowPlace`. */
+  onChangeBlock: (date: string, id: string, patch: Partial<Block>, swap?: boolean) => void;
   onMoveBlock: (from: string, id: string, to: string, patch: Partial<Block>) => void;
   onEditBlock: (date: string, id: string) => void;
   onCreateBlock: (date: string, start: number) => void;
@@ -173,7 +174,14 @@ function TimeGrid({
 
     const outcome =
       drag.ghostDate === drag.date
-        ? reflowPlace(destination, drag.id, drag.ghost.start, drag.ghost.end, workingEnd)
+        ? reflowPlace(
+            destination,
+            drag.id,
+            drag.ghost.start,
+            drag.ghost.end,
+            workingEnd,
+            drag.mode === 'move'
+          )
         : (() => {
             const block = plans[drag.date]?.blocks.find((b) => b.id === drag.id);
             if (!block) return null;
@@ -286,7 +294,7 @@ function TimeGrid({
       if (movedDay) {
         onMoveBlock(d.date, d.id, targetDate, { start, end });
       } else {
-        onChangeBlock(d.date, d.id, { start, end });
+        onChangeBlock(d.date, d.id, { start, end }, d.mode === 'move');
       }
       setDrag(null);
     }

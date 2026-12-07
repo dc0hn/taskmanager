@@ -405,11 +405,64 @@ describe('closing up around what was pushed into the hole', () => {
       });
       const t = day[int(0, day.length - 1)];
       const start = int(90, 230) * 5;
-      const out = reflowPlace(day, t.id, start, start + int(1, 18) * 5, 1140);
+      const swap = rnd() < 0.5;
+      const length = swap ? t.end - t.start : int(1, 18) * 5;
+      const out = reflowPlace(day, t.id, start, start + length, 1140, swap);
       if (!out.ok) continue;
       out.blocks.forEach((q, i) => {
         if (i > 0) expect(q.start).toBeGreaterThanOrEqual(out.blocks[i - 1].end);
       });
     }
+  });
+});
+
+describe('dragging down onto the next entry', () => {
+  const b = (id: string, start: number, end: number, over: Partial<Block> = {}): Block => ({
+    id, title: id, start, end, category: 'deep', ...over,
+  });
+  const drag = (day: Block[], id: string, start: number) => {
+    const t = day.find((x) => x.id === id)!;
+    return reflowPlace(day, id, start, start + t.end - t.start, 1140, true);
+  };
+  const at = (blocks: Block[]) => blocks.map((x) => [x.id, x.start, x.end]);
+
+  it('swaps the two and leaves the rest alone', () => {
+    const out = drag([b('a', 540, 600), b('n', 600, 660), b('c', 660, 720)], 'a', 600);
+    expect(at(out.blocks)).toEqual([['n', 540, 600], ['a', 600, 660], ['c', 660, 720]]);
+    expect(out.movedIds).toEqual(['n']);
+  });
+
+  it('leaves no gap when the two are different lengths', () => {
+    const shorter = drag([b('a', 540, 600), b('n', 600, 630), b('c', 630, 690)], 'a', 600);
+    expect(at(shorter.blocks)).toEqual([['n', 540, 570], ['a', 570, 630], ['c', 630, 690]]);
+    const longer = drag([b('a', 540, 600), b('n', 600, 690), b('c', 690, 750)], 'a', 610);
+    expect(at(longer.blocks)).toEqual([['n', 540, 630], ['a', 630, 690], ['c', 690, 750]]);
+  });
+
+  it('passes several at once', () => {
+    const out = drag([b('a', 540, 600), b('n', 600, 660), b('c', 660, 720)], 'a', 660);
+    expect(out.blocks.map((x) => x.id)).toEqual(['n', 'c', 'a']);
+    expect(out.blocks[2].end).toBe(720);
+  });
+
+  it('a small nudge later is still a nudge, not a swap', () => {
+    const out = drag([b('a', 540, 600), b('n', 600, 660)], 'a', 555);
+    expect(at(out.blocks)).toEqual([['a', 555, 615], ['n', 615, 675]]);
+  });
+
+  it('lands exactly where dropped in open time', () => {
+    const out = drag([b('a', 540, 600), b('n', 600, 660)], 'a', 900);
+    expect(out.blocks.find((x) => x.id === 'a')!.start).toBe(900);
+  });
+
+  it('never swaps with a pinned entry, and never shifts a pinned one you drag', () => {
+    expect(drag([b('a', 540, 600), b('p', 600, 660, { pinned: true })], 'a', 600).ok).toBe(false);
+    const own = drag([b('a', 540, 600, { pinned: true }), b('n', 600, 690)], 'a', 610);
+    expect(own.blocks.find((x) => x.id === 'a')!.start).toBe(610);
+  });
+
+  it('a typed time is honoured exactly', () => {
+    const out = reflowPlace([b('a', 540, 600), b('n', 600, 690)], 'a', 610, 670, 1140);
+    expect(out.blocks.find((x) => x.id === 'a')!.start).toBe(610);
   });
 });
