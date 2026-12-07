@@ -2,7 +2,11 @@ import { describe, it, expect } from 'vitest';
 import { apply, inspect } from './repair';
 import { NO_MODIFIERS, emptyProgress, reckonDay } from './progress';
 import { DEFAULT_CATEGORIES } from './types';
-import type { Block, DailyStat } from './types';
+import type { Block, DailyStat, WeekRecord } from './types';
+import { modifiersForDay } from './modifiers';
+import { CHARACTERS } from './characters';
+import { emptyShop } from './shop';
+import { toWeekKey } from './week';
 
 const CATS = DEFAULT_CATEGORIES;
 const mods = () => NO_MODIFIERS;
@@ -25,6 +29,7 @@ const base = (dates: string[], blocksFor: (d: string) => Block[]) => ({
   blocksFor,
   categories: CATS,
   modifiersFor: mods,
+  readable: () => true,
 });
 
 describe('inspecting a healthy record', () => {
@@ -124,5 +129,37 @@ describe('applying a report', () => {
     );
     const second = inspect({ ...opts, stats: first.stats });
     expect(second.drift).toEqual([]);
+  });
+});
+
+describe('honestly earned XP is never called drift', () => {
+  const DATE = '2026-03-10'; // months back, so never among the days on screen
+  const WEEK = toWeekKey(DATE);
+  const blocks = [block(), block({ start: 600, end: 690 })];
+  const shop = { ...emptyShop(), boostedDates: [DATE] };
+  const completions = [{ templateId: 'water', date: DATE, minutes: 0, checked: true }];
+
+  for (const character of CHARACTERS) {
+    it(`an old boosted, ticked day in a "${character.id}" week is left alone`, () => {
+      const week: WeekRecord = { week: WEEK, goals: [], credits: [], character: character.id };
+      const modifiersFor = (d: string) => modifiersForDay(d, shop, week, completions);
+      const earned = reckonDay(DATE, blocks, CATS, modifiersFor(DATE)).stat;
+      // The day must really be worth more than a bare one, or this proves nothing.
+      expect(earned.xpEarned).toBeGreaterThan(statFor(DATE, blocks).xpEarned);
+
+      const r = inspect({
+        ...base([DATE], () => blocks),
+        stats: { [DATE]: earned },
+        modifiersFor,
+      });
+      expect(r.checked).toBe(1);
+      expect(r.drift).toEqual([]);
+    });
+  }
+
+  it('skips a day that cannot be read rather than deducting it', () => {
+    const opts = base(['2026-08-01'], () => [block()]);
+    const r = inspect({ ...opts, blocksFor: () => [], readable: () => false });
+    expect(r).toMatchObject({ checked: 0, skipped: 1, drift: [], xpDelta: 0 });
   });
 });

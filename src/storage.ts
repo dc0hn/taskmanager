@@ -347,6 +347,12 @@ export function isPlanReadable(date: string): boolean {
   return r.ok || r.reason !== 'corrupt';
 }
 
+/** The same question for a week record. A week never stored is readable: it is empty. */
+export function isWeekReadable(weekKey: string): boolean {
+  const r = readStrict(WEEK_PREFIX + weekKey);
+  return r.ok || r.reason !== 'corrupt';
+}
+
 /** Every stored date whose record cannot be parsed. Empty is the normal case. */
 export function corruptPlanDates(): string[] {
   return listPlanDates().filter((d) => !isPlanReadable(d));

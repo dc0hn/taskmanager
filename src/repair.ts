@@ -43,7 +43,7 @@ export interface RepairReport {
   drift: DayDrift[];
   /** What the lifetime total would move by if applied. Signed. */
   xpDelta: number;
-  /** Days skipped because they fall outside the window or the scored era. */
+  /** Days skipped: outside the window, before the scored era, or unreadable. */
   skipped: number;
 }
 
@@ -62,17 +62,25 @@ export function inspect(opts: {
   blocksFor: (date: string) => Block[];
   categories: CategoryDef[];
   modifiersFor: (date: string) => DayModifiers;
+  /**
+   * False when a day's plan, or the week record its modifiers come from, cannot be read.
+   * Such a day would reckon as empty or unmodified, and "repairing" it would deduct XP
+   * for a file problem. It is skipped, not measured as nothing.
+   */
+  readable: (date: string) => boolean;
 }): RepairReport {
-  const { today, startedOn, dates, stats, blocksFor, categories, modifiersFor } = opts;
+  const { today, startedOn, dates, stats, blocksFor, categories, modifiersFor, readable } =
+    opts;
   const drift: DayDrift[] = [];
   let checked = 0;
   let skipped = 0;
   let xpDelta = 0;
 
   for (const date of [...dates].sort()) {
-    // Both guards matter and for different reasons: a day before scoring began was
-    // never counted, and a day past retention has no stat to take a difference from.
-    if (!isScored(date, startedOn) || !withinRetention(date, today)) {
+    // Each guard matters for a different reason: a day before scoring began was never
+    // counted, a day past retention has no stat to take a difference from, and an
+    // unreadable day cannot be reckoned at all.
+    if (!isScored(date, startedOn) || !withinRetention(date, today) || !readable(date)) {
       skipped++;
       continue;
     }

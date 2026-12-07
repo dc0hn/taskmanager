@@ -63,6 +63,8 @@ import type {
 } from './types';
 import {
   corruptPlanDates,
+  isPlanReadable,
+  isWeekReadable,
   listPlanDates,
   pruneDerivedRecords,
   setWriteFailureHandler,
@@ -125,7 +127,6 @@ import { BadgeUnlockToast } from './components/BadgeShelf';
 import { QuestDoneToast } from './components/QuestBoard';
 import { CodexUnlockToast } from './components/CodexPanel';
 import {
-  boostFor,
   equip as equipItem,
   hasExtraWildcard,
   offersFor,
@@ -224,7 +225,8 @@ import {
   inspect as inspectRecord,
   type RepairReport,
 } from './repair';
-import { remindersFor } from './reminders';
+import { modifiersForDay } from './modifiers';
+import { checkmarksForDay, upcomingReminders } from './reminders';
 import { clearFired, sendReminders } from './utils/notify';
 import UsualDayCard from './components/UsualDayCard';
 import {
@@ -252,6 +254,7 @@ import {
   removeGoalFromWeek,
   checkmarkGoals,
   checksForGoal,
+  checksPerDay,
   goalChecksOn,
   outcomeHistory,
   pruneCredits,
@@ -1227,18 +1230,7 @@ export default function App() {
     return Object.fromEntries(
       authoritativeDates.map((d) => [
         d,
-        {
-          boost: boostFor(shop, d),
-          character: characterOf(byWeek.get(toWeekKey(d))),
-          // Both kinds of tick, from the two logs that hold them. Read here rather
-          // than held separately so a check reconciles exactly like every other
-          // completion — the day is re-reckoned and the DIFFERENCE applied, which is
-          // what makes ticking one at 00:30 credit the right day's total with no
-          // special path.
-          checks:
-            checksOn(habits.completions, d) +
-            goalChecksOn(loadWeek(toWeekKey(d)).credits, d),
-        },
+        modifiersForDay(d, shop, byWeek.get(toWeekKey(d)), habits.completions),
       ])
     );
     // `weekEpoch` is the whole point here: this reads sealed week records out of storage,
@@ -2421,6 +2413,21 @@ export default function App() {
    * Reads every STORED plan rather than the loaded window — a repair that only checked
    * the days already on screen would report a clean record while missing the drift.
    */
+  const repairBlocksFor = useCallback(
+    // Memory first: an edit made a moment ago may not have been saved yet, and reading
+    // the older copy from disk would report that edit as drift.
+    (d: string) => (plansRef.current[d] ?? loadPlan(d)).blocks,
+    []
+  );
+
+  // Built for the day asked about, never looked up in `modifiers`: that map only holds
+  // days on screen, and an older day missing from it would lose its boost, its week's
+  // character and its ticks.
+  const repairModifiersFor = useCallback(
+    (d: string) => modifiersForDay(d, shop, loadWeek(toWeekKey(d)), habits.completions),
+    [shop, habits.completions]
+  );
+
   const handleInspectRecord = useCallback(
     () =>
       inspectRecord({
@@ -2428,11 +2435,12 @@ export default function App() {
         startedOn: progress.startedOn,
         dates: listPlanDates(),
         stats: dayStats,
-        blocksFor: (d) => loadPlan(d).blocks,
+        blocksFor: repairBlocksFor,
         categories,
-        modifiersFor: (d) => modifiersRef.current[d] ?? NO_MODIFIERS,
+        modifiersFor: repairModifiersFor,
+        readable: (d) => isPlanReadable(d) && isWeekReadable(toWeekKey(d)),
       }),
-    [todayKey, progress.startedOn, dayStats, categories]
+    [todayKey, progress.startedOn, dayStats, categories, repairBlocksFor, repairModifiersFor]
   );
 
   const handleApplyRepair = useCallback(
@@ -2441,13 +2449,13 @@ export default function App() {
         progress,
         dayStats,
         report,
-        (d) => loadPlan(d).blocks,
+        repairBlocksFor,
         categories,
-        (d) => modifiersRef.current[d] ?? NO_MODIFIERS
+        repairModifiersFor
       );
       dispatch({ type: 'Repaired', progress: out.progress, stats: out.stats });
     },
-    [progress, dayStats, categories]
+    [progress, dayStats, categories, repairBlocksFor, repairModifiersFor]
   );
 
   /** Is there anything a clear would actually move? */
@@ -2582,7 +2590,7 @@ export default function App() {
         label: g.label,
         category: g.category,
         done: checksForGoal(record.credits, g.id, graceDate),
-        perDay: Math.max(1, Math.ceil(Math.max(1, g.target) / 7)),
+        perDay: checksPerDay(g),
         creditDate: graceDate,
         creditLabel: formatDayLabel(graceDate),
         offDay: graceDate !== realDate,
@@ -2615,7 +2623,11 @@ export default function App() {
   });
 
   /**
-   * Keep the Rust scheduler's list in step with the day.
+   * Keep the Rust scheduler's list in step with the days ahead.
+   *
+   * A WEEK of them, not just today. With the window hidden overnight this webview may
+   * not run at midnight, so a list holding only today left nothing queued for the next
+   * morning, which is exactly when the planning cue is wanted.
    *
    * The list is REPLACED rather than appended to, so a reminder switched off in
    * settings, a block ticked, or a checkmark done cannot survive in the scheduler —
@@ -2634,21 +2646,20 @@ export default function App() {
       settings.notify.closeOut;
 
     const list = anyOn
-      ? remindersFor({
-          date: todayKey,
+      ? upcomingReminders({
+          today: todayKey,
           notify: settings.notify,
-          blocks: plans[todayKey]?.blocks ?? [],
-          checkmarks: checkItems.map((i) => ({
-            label: i.label,
-            done: i.done >= i.perDay,
-          })),
+          blocksFor: (d) => (plans[d] ?? loadPlan(d)).blocks,
+          checkmarksFor: (d) =>
+            checkmarksForDay(d, habits, loadWeek(toWeekKey(d))),
           workingEnd: settings.workingEnd,
           nowSeconds: Math.floor(Date.now() / 1000),
         })
       : [];
 
     void sendReminders(list);
-  }, [settings.notify, settings.workingEnd, todayKey, plans, checkItems]);
+    // `week` and `weekEpoch` invalidate the loadWeek call, which reads storage.
+  }, [settings.notify, settings.workingEnd, todayKey, plans, habits, week, weekEpoch]);
 
   /** Midnight clears what has fired, so a daily cue fires again tomorrow. */
   useEffect(() => {

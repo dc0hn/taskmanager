@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { remindersFor } from './reminders';
+import { checkmarksForDay, REMINDER_DAYS, remindersFor, upcomingReminders } from './reminders';
 import { DEFAULT_NOTIFY } from './types';
-import type { Block, NotifySettings } from './types';
+import type { Block, HabitStore, NotifySettings } from './types';
 
 const DATE = '2026-08-04';
 const atLocal = (h: number, m = 0) =>
@@ -138,5 +138,70 @@ describe('nothing fires about the past', () => {
     const b = build({ plan: true, checks: true, blocks: true, closeOut: true }, opts);
     expect(a.map((r) => r.id)).toEqual(b.map((r) => r.id));
     expect(new Set(a.map((r) => r.id)).size).toBe(a.length);
+  });
+});
+
+describe('the days ahead', () => {
+  const ahead = (over: Partial<Parameters<typeof upcomingReminders>[0]> = {}) =>
+    upcomingReminders({
+      today: DATE,
+      notify: { ...DEFAULT_NOTIFY, plan: true, planAt: 8 * 60 + 30 },
+      blocksFor: () => [],
+      checkmarksFor: () => [],
+      workingEnd: 19 * 60,
+      nowSeconds: atLocal(22),
+      ...over,
+    });
+
+  it('has tomorrow morning queued the night before', () => {
+    // The window may be hidden all night, so nothing can be left for midnight to do.
+    const [first] = ahead();
+    expect(first.id).toBe('2026-08-05:plan');
+    expect(first.at).toBe(atLocal(24 + 8, 30));
+  });
+
+  it('covers the week without repeating an id', () => {
+    const ids = ahead({ nowSeconds: atLocal(6) }).map((r) => r.id);
+    expect(ids).toHaveLength(REMINDER_DAYS);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('reads each day from its own plan', () => {
+    const ids = ahead({ blocksFor: (d) => (d === '2026-08-05' ? [block()] : []) }).map((r) => r.id);
+    expect(ids).not.toContain('2026-08-05:plan');
+    expect(ids).toContain('2026-08-06:plan');
+  });
+
+  it('stays inside the limit the scheduler accepts, keeping the soonest', () => {
+    const many = Array.from({ length: 60 }, (_, i) => block({ id: `b${i}`, remind: true }));
+    const out = ahead({
+      notify: { ...DEFAULT_NOTIFY, blocks: true },
+      blocksFor: () => many,
+      nowSeconds: atLocal(6),
+    });
+    expect(out).toHaveLength(200);
+    expect(out[0].id.startsWith(DATE)).toBe(true);
+  });
+
+  it('keeps clock time on a day the clocks change', () => {
+    for (const [y, m, d] of [[2026, 3, 8], [2026, 11, 1]]) {
+      const date = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const [r] = build({ plan: true, planAt: 510 }, { date, nowSeconds: 0 });
+      const when = new Date(r.at * 1000);
+      expect([when.getHours(), when.getMinutes()]).toEqual([8, 30]);
+    }
+  });
+
+  it('judges a checkmark by its own day, not yesterday', () => {
+    const habits: HabitStore = {
+      templates: [{
+        id: 'w', label: 'Water', category: 'other', duration: 5, priority: 'normal' as const,
+        rule: { kind: 'daily' as const }, active: true, createdOn: '2026-01-01', checkmark: true,
+      }],
+      completions: [{ templateId: 'w', date: '2026-08-03', minutes: 0, checked: true }],
+    };
+    const week = { week: '2026-08-03', goals: [], credits: [] };
+    expect(checkmarksForDay('2026-08-03', habits, week)).toEqual([{ label: 'Water', done: true }]);
+    expect(checkmarksForDay(DATE, habits, week)).toEqual([{ label: 'Water', done: false }]);
   });
 });

@@ -233,6 +233,11 @@ export function checkmarkGoals(week: WeekRecord): WeeklyGoal[] {
   return week.goals.filter((g) => g.checkmark === true && g.voided !== true);
 }
 
+/** Ticks a checkmark goal asks for in one day, to reach its weekly target. */
+export function checksPerDay(goal: WeeklyGoal): number {
+  return Math.max(1, Math.ceil(Math.max(1, goal.target) / 7));
+}
+
 /** How many times a checkmark goal has been ticked on a date. */
 export function checksForGoal(
   credits: GoalCredit[],

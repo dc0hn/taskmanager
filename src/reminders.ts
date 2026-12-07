@@ -1,4 +1,7 @@
-import type { Block, NotifySettings } from './types';
+import type { Block, HabitStore, NotifySettings, WeekRecord } from './types';
+import { addDays } from './utils/time';
+import { checkmarksDueOn, isChecked } from './recurrence';
+import { checkmarkGoals, checksForGoal, checksPerDay } from './goals';
 
 // ============================================================================
 // What to be reminded of, and when
@@ -31,9 +34,9 @@ export interface Reminder {
 function at(date: string, minutes: number): number {
   const [y, m, d] = date.split('-').map(Number);
   // Local time on purpose: a reminder at 8:30 means 8:30 where the person is, and
-  // `Date` with local components is the only construction that survives a DST day
-  // without arithmetic — the clock says 8:30 either way.
-  return Math.floor(new Date(y, m - 1, d, 0, 0, 0).getTime() / 1000) + minutes * 60;
+  // the minutes go INTO the constructor rather than being added to midnight, because on
+  // a day the clocks change midnight plus 510 minutes is not 8:30.
+  return Math.floor(new Date(y, m - 1, d, 0, minutes, 0).getTime() / 1000);
 }
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
@@ -116,4 +119,58 @@ export function remindersFor(opts: {
   return out
     .filter((r) => r.at > nowSeconds)
     .sort((a, b) => a.at - b.at);
+}
+
+/** Days queued ahead, today included. */
+export const REMINDER_DAYS = 7;
+
+/** The Rust side refuses a longer list outright, so the soonest ones are kept. */
+const MAX_REMINDERS = 200;
+
+/**
+ * Checkmarks due on one day, and whether each is ticked ON THAT DAY.
+ *
+ * Not the Anytime strip's list: before 4am the strip credits yesterday, and yesterday's
+ * ticks must not silence today's reminder.
+ */
+export function checkmarksForDay(
+  date: string,
+  habits: HabitStore,
+  week: WeekRecord
+): { label: string; done: boolean }[] {
+  return [
+    ...checkmarksDueOn(habits.templates, date).map((t) => ({
+      label: t.label,
+      done: isChecked(habits.completions, t.id, date),
+    })),
+    ...checkmarkGoals(week).map((g) => ({
+      label: g.label,
+      done: checksForGoal(week.credits, g.id, date) >= checksPerDay(g),
+    })),
+  ];
+}
+
+/** Every reminder from now through the next week, soonest first. */
+export function upcomingReminders(opts: {
+  today: string;
+  notify: NotifySettings;
+  blocksFor: (date: string) => Block[];
+  checkmarksFor: (date: string) => { label: string; done: boolean }[];
+  workingEnd: number;
+  nowSeconds: number;
+}): Reminder[] {
+  const { today, notify, blocksFor, checkmarksFor, workingEnd, nowSeconds } = opts;
+  return Array.from({ length: REMINDER_DAYS }, (_, i) => addDays(today, i))
+    .flatMap((date) =>
+      remindersFor({
+        date,
+        notify,
+        blocks: blocksFor(date),
+        checkmarks: checkmarksFor(date),
+        workingEnd,
+        nowSeconds,
+      })
+    )
+    .sort((a, b) => a.at - b.at)
+    .slice(0, MAX_REMINDERS);
 }
