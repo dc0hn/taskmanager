@@ -166,6 +166,10 @@ export interface Task {
    * this existed meant, so the default survives a reload unchanged.
    */
   keepWhole?: boolean;
+  /** Carried from a block sent back to the queue. See `Block.remind`. */
+  remind?: boolean;
+  /** Carried from a block sent back to the queue. See `Block.moves`. */
+  moves?: number;
 }
 
 export interface Block {

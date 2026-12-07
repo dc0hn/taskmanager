@@ -144,6 +144,19 @@ export function checkDateFor(now: Date = new Date()): string {
   return toDateKey(shifted);
 }
 
+/**
+ * The next moment the app's idea of "which day" changes: midnight, when today moves on, or
+ * the end of the grace window, when checkmarks stop counting for yesterday.
+ *
+ * Two seconds past, because a timer firing a hair early would read the old answer. Built
+ * from clock parts, not by adding hours, so it holds on days the clocks change.
+ */
+export function nextDayBoundary(now: Date): Date {
+  const [y, m, d] = [now.getFullYear(), now.getMonth(), now.getDate()];
+  const grace = new Date(y, m, d, GRACE_HOUR, 0, 2);
+  return now < grace ? grace : new Date(y, m, d + 1, 0, 0, 2);
+}
+
 /** True when the grace window is currently redirecting checks to yesterday. */
 export function inGraceWindow(now: Date = new Date()): boolean {
   return now.getHours() < GRACE_HOUR;

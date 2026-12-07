@@ -92,10 +92,17 @@ function tryRange(tok: string): { start: number; end: number } | null {
   const [rawA, b] = parts;
   let a = rawA;
   if (!a || !b) return null;
+  // Two bare numbers are a page range, a score or a headcount far more often than a time.
+  // Something has to say "time": an @, a colon, or am/pm.
+  if (!hadAt && !/:|am$|pm$/i.test(a) && !/:|am$|pm$/i.test(b)) return null;
   // Shared period: "2-4pm" -> "2pm-4pm"
   const bPeriod = b.match(/(am|pm)$/i);
   if (bPeriod && !/(am|pm)$/i.test(a)) {
-    a = a + bPeriod[1];
+    const other = bPeriod[1].toLowerCase() === 'pm' ? 'am' : 'pm';
+    const same = parseTimeToken('@' + a + bPeriod[1]);
+    const until = parseTimeToken('@' + b);
+    // "11-1pm" crosses noon: 11pm to 1pm is impossible, so the start is in the morning.
+    a += same != null && until != null && same >= until && other === 'am' ? 'am' : bPeriod[1];
   }
   // Parse via @-prefixed form so bare numbers (e.g. "2" in "2-4pm" after sharing handles it,
   // and "14" in "14:00-16:00" is fine because the colon is preserved per-half) are accepted.
@@ -124,20 +131,21 @@ export function parseDuration(tok: string): number | null {
   }
   // `1h30` with no trailing unit — natural to type, and unambiguous.
   const loose = trimmed.match(/^(\d+)(?:h|hr)(\d+)$/i);
-  if (loose) return Number(loose[1]) * 60 + Number(loose[2]);
+  if (loose) return Number(loose[1]) * 60 + Number(loose[2]) || null;
   return tryDuration(trimmed);
 }
 
+/** Null for zero as well: a task of no length becomes a block of no length. */
 function tryDuration(tok: string): number | null {
   // h-only: 2h, 1hr
   let m = tok.match(/^(\d+)(h|hr|hour|hours)$/i);
-  if (m) return Number(m[1]) * 60;
+  if (m) return Number(m[1]) * 60 || null;
   // h+m: 1h30m, 2h15m
   m = tok.match(/^(\d+)(h|hr)(\d+)(m|min)?$/i);
-  if (m) return Number(m[1]) * 60 + Number(m[3]);
+  if (m) return Number(m[1]) * 60 + Number(m[3]) || null;
   // m-only: 30m, 90min
   m = tok.match(/^(\d+)(m|min|mins)$/i);
-  if (m) return Number(m[1]);
+  if (m) return Number(m[1]) || null;
   return null;
 }
 
@@ -148,7 +156,7 @@ export function parseTaskLine(
   // Pre-pass: collapse "2pm to 4pm" into "2pm-4pm" so it's a single token.
   const collapsed = line.replace(
     /(@?\d{1,2}(?::\d{2})?(?:am|pm)?)\s+to\s+(\d{1,2}(?::\d{2})?(?:am|pm)?)/gi,
-    '$1-$2',
+    (whole, a: string, b: string) => (tryRange(`${a}-${b}`) ? `${a}-${b}` : whole)
   );
   const tokens = collapsed.split(/\s+/).filter(Boolean);
   const remaining: string[] = [];

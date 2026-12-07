@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import type { DayPlan } from './types';
+import type { DayPlan, HabitStore, WeekRecord } from './types';
+import { hasUndo, restoreHabits, restoreWeek } from './undo';
 
 // ============================================================================
 // The undo transaction model.
@@ -139,5 +140,25 @@ describe('applying a transaction', () => {
     expect(restored['2026-07-30'].blocks.map((x) => x.start)).toEqual(
       original.blocks.map((x) => x.start)
     );
+  });
+});
+
+describe('side records', () => {
+  const week: WeekRecord = { week: '2026-12-07', goals: [], credits: [] };
+  const habits: HabitStore = { templates: [], completions: [] };
+
+  it('banks a change that touched no day at all', () => {
+    expect(hasUndo({ label: 'x', days: {} })).toBe(false);
+    expect(hasUndo({ label: 'x', days: {}, habits })).toBe(true);
+    expect(hasUndo({ label: 'x', days: {}, categories: [] })).toBe(true);
+    expect(hasUndo({ label: 'x', days: {}, weeks: { [week.week]: week } })).toBe(true);
+  });
+
+  it('keeps ticks made after the change being undone', () => {
+    const tick = { templateId: 'w', date: '2026-12-07', minutes: 0, checked: true };
+    const now = { ...habits, completions: [tick] };
+    expect(restoreHabits(now, habits).completions).toEqual([tick]);
+    const credits = [{ goalId: 'g', blockId: 'c', date: '2026-12-07', minutes: 0, checked: true }];
+    expect(restoreWeek({ ...week, credits }, week).credits).toEqual(credits);
   });
 });

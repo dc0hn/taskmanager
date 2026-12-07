@@ -149,3 +149,19 @@ describe('parseDuration', () => {
     }
   });
 });
+
+describe('numbers that are not times', () => {
+  it.each(['Read chapters 3-4', 'Feed 2 to 4 people', 'Lost 1-2'])('leaves "%s" alone', (line) => {
+    expect(parseTaskLine(line)).toEqual({ title: line });
+  });
+
+  it('reads a range across noon', () => {
+    expect(parseTaskLine('Lunch 11-1pm')).toEqual({ title: 'Lunch', fixedTime: 660, duration: 120 });
+    expect(parseTaskLine('Lunch 11 to 1pm')).toEqual({ title: 'Lunch', fixedTime: 660, duration: 120 });
+    expect(parseTaskLine('Lunch 12-1pm')).toEqual({ title: 'Lunch', fixedTime: 720, duration: 60 });
+  });
+
+  it('never gives a task no length', () => {
+    expect(parseTaskLine('Quick 0m').duration).toBeUndefined();
+  });
+});

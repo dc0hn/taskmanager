@@ -7,7 +7,7 @@ import { linkify } from '../utils/linkify';
 import { openExternal } from '../utils/external';
 import { payoutFor, STAKES, type Commission } from '../commissions';
 import { colorsFor } from '../utils/color';
-import { minutesTo24h, parse24h } from '../utils/time';
+import { minutesTo24h, parse24h, parseEnd24h } from '../utils/time';
 
 // ============================================================================
 // EditBlockModal
@@ -58,7 +58,7 @@ export default function EditBlockModal({
   const [start, setStart] = useState(
     target ? minutesTo24h(target.block.start) : ''
   );
-  const [end, setEnd] = useState(target ? minutesTo24h(target.block.end) : '');
+  const [end, setEnd] = useState(target ? minutesTo24h(target.block.end % (24 * 60)) : '');
   const [category, setCategory] = useState(target?.block.category ?? 'other');
   const [pinned, setPinned] = useState(target?.block.pinned === true);
   const [notes, setNotes] = useState(target?.block.notes ?? '');
@@ -76,7 +76,7 @@ export default function EditBlockModal({
   function save() {
     if (!target) return;
     const s = parse24h(start);
-    const e = parse24h(end);
+    const e = parseEnd24h(end);
     if (s == null || e == null) {
       setError('Use HH:MM (24-hour).');
       return;

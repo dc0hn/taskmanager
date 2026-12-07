@@ -1,5 +1,6 @@
 import type { Block, CategoryDef, CategoryKind, Task } from './types';
 import { uid } from './utils/id';
+import { DAY_END } from './reflow';
 
 interface Interval {
   start: number;
@@ -36,6 +37,13 @@ export interface CategoryRules {
    * unless the setting is on AND there is enough history for a finding.
    */
   preferredWindow?: (categoryId: string) => { from: number; to: number } | null;
+  /**
+   * Whether a task is due by the day being planned.
+   *
+   * Such a task is placed right after the frogs, so work with no deadline cannot take the
+   * last space it needed. Absent means nothing is pressing.
+   */
+  isPressing?: (task: Task) => boolean;
 }
 
 export function rulesFor(categories: CategoryDef[]): CategoryRules {
@@ -98,15 +106,19 @@ const KIND_RANK: Record<CategoryKind, number> = {
 
 // Eat-the-frog + category batching + Parkinson's tight duration:
 //   1. high-priority focus tasks lead the queue (Mark Twain / Eisenhower Q2)
-//   2. then by kind group, so same-kind tasks cluster
-//   3. then by category id, so distinct categories of the same kind still batch
-//   4. then priority within category
-//   5. then longer first — substantial work shouldn't be displaced by trivia
+//   2. then anything due by this day
+//   3. then by kind group, so same-kind tasks cluster
+//   4. then by category id, so distinct categories of the same kind still batch
+//   5. then priority within category
+//   6. then longer first — substantial work shouldn't be displaced by trivia
 function sortFlexible(tasks: Task[], rules: CategoryRules): Task[] {
   return [...tasks].sort((a, b) => {
     const aFrog = a.priority === 'high' && rules.kindOf(a.category) === 'focus' ? 0 : 1;
     const bFrog = b.priority === 'high' && rules.kindOf(b.category) === 'focus' ? 0 : 1;
     if (aFrog !== bFrog) return aFrog - bFrog;
+    const aDue = rules.isPressing?.(a) ? 0 : 1;
+    const bDue = rules.isPressing?.(b) ? 0 : 1;
+    if (aDue !== bDue) return aDue - bDue;
     const ca = KIND_RANK[rules.kindOf(a.category)];
     const cb = KIND_RANK[rules.kindOf(b.category)];
     if (ca !== cb) return ca - cb;
@@ -118,6 +130,30 @@ function sortFlexible(tasks: Task[], rules: CategoryRules): Task[] {
     if (pa !== pb) return pa - pb;
     return b.duration - a.duration;
   });
+}
+
+/**
+ * The block a task becomes. One function for every placement, so a field cannot survive
+ * one path and be dropped by another.
+ */
+function blockFor(t: Task, start: number): Block {
+  return {
+    id: t.id,
+    title: t.title,
+    start,
+    end: start + t.duration,
+    category: t.category,
+    goalId: t.goalId,
+    templateId: t.templateId,
+    notes: t.notes,
+    keepWhole: t.keepWhole,
+    // Only `high` is recorded, matching what a reload produces.
+    priority: t.priority === 'high' ? 'high' : undefined,
+    due: t.due,
+    addedOn: t.addedOn,
+    remind: t.remind,
+    moves: t.moves,
+  };
 }
 
 function subtractInterval(intervals: Interval[], start: number, end: number): Interval[] {
@@ -217,15 +253,12 @@ export function buildSchedule(
   preserved: Block[] = [],
   rules: CategoryRules = LEGACY_RULES
 ): ScheduleResult {
-  if (workingEnd <= workingStart) {
-    const reasons: Record<string, string> = {};
-    for (const t of tasks) {
-      reasons[t.id] = 'Your working hours are empty — set a start and end time.';
-    }
-    return { blocks: [], overflow: tasks, reasons };
-  }
-
-  let free: Interval[] = [{ start: workingStart, end: workingEnd }];
+  // No window is an ordinary evening, not an error: building today after hours starts at
+  // the end of the working day. Flexible work has nowhere to go, but what is already on
+  // the day stays and a fixed time is still honoured. This used to return no blocks at
+  // all, which erased the day it was asked to add to.
+  const noWindow = workingEnd <= workingStart;
+  let free: Interval[] = noWindow ? [] : [{ start: workingStart, end: workingEnd }];
   const anchors: Block[] = [];
   const overflow: Task[] = [];
   const reasons: Record<string, string> = {};
@@ -252,23 +285,20 @@ export function buildSchedule(
   for (const t of fixed) {
     const s = t.fixedTime!;
     const e = s + t.duration;
+    // Refused here because a block past midnight is rejected when the day is next read,
+    // so accepting one meant losing it at the next launch.
+    if (e > DAY_END) {
+      overflow.push(t);
+      reasons[t.id] = 'It would run past midnight. Shorten it or start it earlier.';
+      continue;
+    }
     const clash = anchors.find((a) => !(e <= a.start || s >= a.end));
     if (clash) {
       overflow.push(t);
       reasons[t.id] = `Its fixed time overlaps “${clash.title}”.`;
       continue;
     }
-    anchors.push({
-      id: t.id,
-      title: t.title,
-      start: s,
-      end: e,
-      category: t.category,
-      goalId: t.goalId,
-      templateId: t.templateId,
-      notes: t.notes,
-      keepWhole: t.keepWhole,
-    });
+    anchors.push(blockFor(t, s));
     const bufStart = Math.max(workingStart, s - BUFFER_PRE);
     const bufEnd = Math.min(workingEnd, e + BUFFER_POST);
     free = subtractInterval(free, bufStart, bufEnd);
@@ -334,17 +364,7 @@ export function buildSchedule(
 
     const start = iv.start;
     const end = start + t.duration;
-    placed.push({
-      id: t.id,
-      title: t.title,
-      start,
-      end,
-      category: t.category,
-      goalId: t.goalId,
-      templateId: t.templateId,
-      notes: t.notes,
-      keepWhole: t.keepWhole,
-    });
+    placed.push(blockFor(t, start));
     queue.splice(queue.indexOf(t), 1);
 
     let carveEnd = end;
@@ -407,7 +427,8 @@ export function buildSchedule(
        */
       const fits = (t: Task) => t.duration <= remain;
       let idx = -1;
-      if (rules.preferredWindow) {
+      const next = queue.find(fits);
+      if (rules.preferredWindow && !(next && rules.isPressing?.(next))) {
         idx = queue.findIndex((t) => {
           if (!fits(t)) return false;
           const w = rules.preferredWindow!(t.category);
@@ -417,17 +438,7 @@ export function buildSchedule(
       if (idx === -1) idx = queue.findIndex(fits);
       if (idx === -1) break;
       const t = queue.splice(idx, 1)[0];
-      placed.push({
-        id: t.id,
-        title: t.title,
-        start: cursor,
-        end: cursor + t.duration,
-        category: t.category,
-        goalId: t.goalId,
-        templateId: t.templateId,
-        notes: t.notes,
-        keepWhole: t.keepWhole,
-      });
+      placed.push(blockFor(t, cursor));
       cursor += t.duration;
       if (rules.kindOf(t.category) === 'rest') {
         workSinceBreak = 0;
@@ -452,7 +463,9 @@ export function buildSchedule(
     for (const t of queue) {
       overflow.push(t);
       reasons[t.id] =
-        largestGap <= 0
+        noWindow
+          ? 'No working hours left. Extend them, or give it a fixed time.'
+          : largestGap <= 0
           ? 'The day is already full.'
           : `Needs ${fmt(t.duration)} but the largest gap left is ${fmt(largestGap)}.`;
     }

@@ -172,7 +172,9 @@ function placeAround(
 function closeGap(
   blocks: Block[],
   holeStart: number,
-  holeEnd: number
+  holeEnd: number,
+  /** Where the block you moved now sits. It is not in `blocks`, but it is in the way. */
+  landed: { start: number; end: number } | null = null
 ): { blocks: Block[]; movedIds: string[] } {
   const hole = holeEnd - holeStart;
   if (hole <= 0) return { blocks, movedIds: [] };
@@ -182,7 +184,11 @@ function closeGap(
   const movedIds: string[] = [];
 
   let prevOriginalEnd = holeEnd;
+  // The hole may already be partly filled: making room can push a block into the slot that
+  // was just vacated. Closing up has to stop at whatever is there now, or dragging an
+  // entry up one place drops the next one on top of the entry it displaced.
   let prevNewEnd = holeStart;
+  for (const b of sorted) if (b.start < holeEnd) prevNewEnd = Math.max(prevNewEnd, b.end);
   let runLive = true;
 
   for (const b of sorted) {
@@ -203,7 +209,9 @@ function closeGap(
       continue;
     }
 
-    const shift = Math.min(hole, b.start - prevNewEnd);
+    const ceiling =
+      landed && landed.start < b.start ? Math.max(prevNewEnd, landed.end) : prevNewEnd;
+    const shift = Math.min(hole, b.start - ceiling);
     if (shift <= 0) {
       out.push(b);
       runLive = false;
@@ -327,7 +335,7 @@ export function reflowPlace(
   //    old slot; see freedInterval.
   const freed = freedInterval(target.start, target.end, start, end);
   const closed = freed
-    ? closeGap(pushed.blocks, freed.start, freed.end)
+    ? closeGap(pushed.blocks, freed.start, freed.end, { start, end })
     : { blocks: pushed.blocks, movedIds: [] as string[] };
 
   const placed = [...closed.blocks, { ...target, start, end }].sort(byStart);

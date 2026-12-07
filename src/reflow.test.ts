@@ -380,3 +380,36 @@ describe('the midnight ceiling', () => {
     expect(r.spillMinutes).toBe(60);
   });
 });
+
+describe('closing up around what was pushed into the hole', () => {
+  const b = (id: string, start: number, end: number, over: Partial<Block> = {}): Block => ({
+    id, title: id, start, end, category: 'deep', ...over,
+  });
+
+  it('swaps two entries when one is dragged up a place, leaving the next alone', () => {
+    const out = reflowPlace([b('x', 480, 540), b('a', 540, 600), b('n', 600, 660)], 'a', 480, 540, 1140);
+    expect(out.blocks.map((q) => [q.id, q.start])).toEqual([['a', 480], ['x', 540], ['n', 600]]);
+  });
+
+  it('never overlaps, whatever is dragged where', () => {
+    let seed = 5;
+    const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    const int = (lo: number, hi: number) => lo + Math.floor(rnd() * (hi - lo + 1));
+    for (let k = 0; k < 20000; k++) {
+      let at = 480;
+      const day = Array.from({ length: int(2, 7) }, (_, i) => {
+        at += rnd() < 0.6 ? 0 : int(1, 12) * 5;
+        const x = b(`b${i}`, at, at + int(1, 18) * 5, rnd() < 0.2 ? { pinned: true } : {});
+        at = x.end;
+        return x;
+      });
+      const t = day[int(0, day.length - 1)];
+      const start = int(90, 230) * 5;
+      const out = reflowPlace(day, t.id, start, start + int(1, 18) * 5, 1140);
+      if (!out.ok) continue;
+      out.blocks.forEach((q, i) => {
+        if (i > 0) expect(q.start).toBeGreaterThanOrEqual(out.blocks[i - 1].end);
+      });
+    }
+  });
+});

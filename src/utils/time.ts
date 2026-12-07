@@ -56,6 +56,17 @@ export function parse24h(value: string): number | null {
 }
 
 /**
+ * An END time, where 00:00 means the midnight the day finishes on.
+ *
+ * A time field has no 24:00, so without this a block ending at midnight showed a blank end
+ * and could not be saved.
+ */
+export function parseEnd24h(value: string): number | null {
+  const v = parse24h(value);
+  return v === 0 ? 24 * 60 : v;
+}
+
+/**
  * Hours since midnight, wrapped into a real clock.
  *
  * The `% 24` is the whole point. Both formatters below did `((h24 + 11) % 12) + 1` with

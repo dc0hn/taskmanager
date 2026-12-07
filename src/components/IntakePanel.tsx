@@ -56,7 +56,8 @@ interface Props {
   onAddTasks: (tasks: Task[]) => void;
   onUpdateTask: (id: string, patch: Partial<Task>) => void;
   onRemoveTask: (id: string) => void;
-  onBuildDay: () => void;
+  /** `extra` is work typed but not yet queued, so ⌘Enter builds with it included. */
+  onBuildDay: (extra?: Task[]) => void;
   onClearOverflow: () => void;
   onAddGoal: (goal: WeeklyGoal) => void;
   onAddRoutine: (template: RecurringTask) => void;
@@ -94,12 +95,12 @@ function IntakePanel({
     ? intakeCat
     : (sorted[0]?.id ?? 'other');
 
-  function submit() {
+  /** Read the box into tasks and empty it. */
+  function takeTyped(): Task[] {
     const lines = value
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
-    if (lines.length === 0) return;
 
     const newTasks: Task[] = [];
     for (const line of lines) {
@@ -118,21 +119,25 @@ function IntakePanel({
         priority: parsed.priority ?? 'normal',
       });
     }
-    if (newTasks.length === 0) return;
-    onAddTasks(newTasks);
-    setValue('');
+    if (newTasks.length > 0) setValue('');
+    return newTasks;
+  }
+
+  function submit() {
+    const typed = takeTyped();
+    if (typed.length > 0) onAddTasks(typed);
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key !== 'Enter') return;
+    // ⌘/Ctrl+Enter builds straight from the box. One path or the other, never both:
+    // running both added every line twice.
+    if (e.metaKey || e.ctrlKey) {
+      e.preventDefault();
+      onBuildDay(takeTyped());
+    } else if (!e.shiftKey) {
       e.preventDefault();
       submit();
-    }
-    // ⌘/Ctrl+Enter builds straight from the box.
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      submit();
-      onBuildDay();
     }
   }
 
@@ -202,7 +207,7 @@ function IntakePanel({
             Add
           </button>
           <motion.button
-            onClick={onBuildDay}
+            onClick={() => onBuildDay()}
             disabled={tasks.length === 0}
             whileHover={tasks.length > 0 ? { scale: 1.02 } : undefined}
             whileTap={tasks.length > 0 ? { scale: 0.97 } : undefined}
@@ -389,7 +394,7 @@ function IntakePanel({
           >
             <div className="flex items-baseline justify-between mb-1.5">
               <h3 className="smallcaps text-nano text-warn">
-                Didn't fit · {overflow.length}
+                Didn't fit · {overflow.length} · still unscheduled
               </h3>
               <button
                 onClick={onClearOverflow}

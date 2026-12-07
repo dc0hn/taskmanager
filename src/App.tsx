@@ -121,7 +121,7 @@ import {
   monthsWithMarks,
   setMark,
 } from './daymarks';
-import { buildSchedule, rulesFor, type CategoryRules } from './scheduler';
+import { rulesFor, type CategoryRules } from './scheduler';
 import StandingView from './components/StandingView';
 import { BadgeUnlockToast } from './components/BadgeShelf';
 import { QuestDoneToast } from './components/QuestBoard';
@@ -213,13 +213,15 @@ import {
 } from './month';
 import {
   describeReflow,
+  isImmovable,
   reflowInsert,
   reflowPlace,
   reflowRemove,
 } from './reflow';
+import { buildDay, rebuildDay } from './build';
+import { hasUndo, restoreHabits, restoreWeek, type UndoTx } from './undo';
 import { clearToIntake, hasClearableBlocks } from './unschedule';
 import { findDuplicates } from './duplicates';
-import { orderForScheduler } from './backlog';
 import {
   apply as applyRepair,
   inspect as inspectRecord,
@@ -266,7 +268,7 @@ import {
 } from './goals';
 import {
   checkDateFor,
-  inGraceWindow,
+  nextDayBoundary,
   checkmarksDueOn,
   checksOn,
   dueStatuses,
@@ -423,6 +425,8 @@ export default function App() {
   // new day while everything hung off this one stayed on the old — the panel and the
   // grid disagreeing about what "today" was until an unrelated edit shook it loose.
   const [todayKey, setTodayKey] = useState(() => toDateKey(new Date()));
+  /** The day a checkmark counts for. Trails `todayKey` until 4am, then catches up. */
+  const [checkDay, setCheckDay] = useState(() => checkDateFor(new Date()));
 
   const [nav, setNav] = useState<NavKey>('calendar');
   const [view, setView] = useState<ViewMode>('day');
@@ -570,25 +574,18 @@ export default function App() {
   useEffect(() => {
     let timer: number | undefined;
 
-    const sync = () => setTodayKey((prev) => {
-      const now = toDateKey(new Date());
-      return now === prev ? prev : now;
-    });
+    // React ignores a set to the same string, so this is free when nothing has changed.
+    const sync = () => {
+      setTodayKey(toDateKey(new Date()));
+      setCheckDay(checkDateFor(new Date()));
+    };
 
     const schedule = () => {
       const now = new Date();
-      const nextMidnight = new Date(
-        now.getFullYear(),
-        now.getMonth(),
-        now.getDate() + 1,
-        0,
-        0,
-        2
-      );
       timer = window.setTimeout(() => {
         sync();
         schedule();
-      }, Math.max(1000, nextMidnight.getTime() - now.getTime()));
+      }, Math.max(1000, nextDayBoundary(now).getTime() - now.getTime()));
     };
 
     schedule();
@@ -739,8 +736,6 @@ export default function App() {
     dispatch({ type: 'Drained' });
   }, [store.outbox, store.notes, store.notice, store.purchased, pushReward]);
   const [sfxOn, setSfxOn] = useState(false);
-
-  const rules = useMemo(() => rulesFor(categories), [categories]);
 
   const weekKey = useMemo(() => toWeekKey(date), [date]);
 
@@ -934,13 +929,6 @@ export default function App() {
    * Shop purchases stay out deliberately: spending brass is a decision rather than an
    * edit, and an undo that refunded it would make the shop a fitting room.
    */
-  type UndoTx = {
-    label: string;
-    days: Record<string, DayPlan | null>;
-    weeks?: Record<string, WeekRecord>;
-    habits?: HabitStore;
-    categories?: CategoryDef[];
-  };
   const undoStack = useRef<UndoTx[]>([]);
   const pendingTx = useRef<UndoTx | null>(null);
   const [undoCount, setUndoCount] = useState(0);
@@ -951,7 +939,7 @@ export default function App() {
       queueMicrotask(() => {
         const tx = pendingTx.current;
         pendingTx.current = null;
-        if (!tx || Object.keys(tx.days).length === 0) return;
+        if (!tx || !hasUndo(tx)) return;
         undoStack.current = [...undoStack.current, tx].slice(-UNDO_DEPTH);
         setUndoCount(undoStack.current.length);
       });
@@ -962,7 +950,7 @@ export default function App() {
   const recordUndo = useCallback(
     (day: string, label: string) => {
       const tx = openTx(label);
-      if (!(day in tx.days)) tx.days[day] = plansRef.current[day] ?? null;
+      if (!(day in tx.days)) tx.days[day] = plansRef.current[day] ?? loadPlan(day);
     },
     [openTx]
   );
@@ -975,7 +963,10 @@ export default function App() {
     (weekKey: string, label: string) => {
       const tx = openTx(label);
       tx.weeks ??= {};
-      if (!(weekKey in tx.weeks)) tx.weeks[weekKey] = loadWeek(weekKey);
+      if (!(weekKey in tx.weeks)) {
+        tx.weeks[weekKey] =
+          weekKey === weekRef.current.week ? weekRef.current : loadWeek(weekKey);
+      }
     },
     [openTx]
   );
@@ -1000,7 +991,9 @@ export default function App() {
     (day: string, fn: (plan: DayPlan) => DayPlan, label = 'that change') => {
       recordUndo(day, label);
       setPlans((prev) => {
-        const current = prev[day] ?? { date: day, tasks: [], blocks: [] };
+        // A day not in memory is READ, never assumed empty: the editor can send a block to
+        // any date, and an assumed-empty one would be saved over the real day.
+        const current = prev[day] ?? loadPlan(day);
         dirty.current.add(day);
         return { ...prev, [day]: fn(current) };
       });
@@ -1031,12 +1024,15 @@ export default function App() {
     // they have no debounced save to ride on — the store IS the source of truth.
     if (tx.weeks) {
       for (const [key, record] of Object.entries(tx.weeks)) {
-        saveWeek(record);
-        if (key === weekRef.current.week) setWeek(record);
+        const live = key === weekRef.current.week;
+        const restored = restoreWeek(live ? weekRef.current : loadWeek(key), record);
+        saveWeek(restored);
+        if (live) setWeek(restored);
       }
       setWeekEpoch((n) => n + 1);
     }
-    if (tx.habits) setHabits(tx.habits);
+    const habitsBefore = tx.habits;
+    if (habitsBefore) setHabits((prev) => restoreHabits(prev, habitsBefore));
     if (tx.categories) setCategories(tx.categories);
 
     setToast(`Undid ${tx.label}.`);
@@ -1619,7 +1615,9 @@ export default function App() {
 
   const goalsWeekRecord = useMemo(
     () => (goalsWeek === week.week ? week : loadWeek(goalsWeek)),
-    [goalsWeek, week]
+    // `weekEpoch` is what re-reads a week other than the live one after an edit or undo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [goalsWeek, week, weekEpoch]
   );
 
   /**
@@ -2178,7 +2176,7 @@ export default function App() {
   );
 
   const canReplan = useMemo(
-    () => dayPlan.blocks.some((b) => !b.completed && !b.auto),
+    () => dayPlan.blocks.some((b) => !b.auto && !isImmovable(b)),
     [dayPlan.blocks]
   );
 
@@ -2270,7 +2268,6 @@ export default function App() {
         });
       } else {
         saveWeek(apply(loadWeek(goalsWeek)));
-        setGoalsWeek(goalsWeek);
       }
       setWeekEpoch((n) => n + 1);
     },
@@ -2522,18 +2519,7 @@ export default function App() {
    * to Tuesday must not offer to tick Tuesday's water — a checkmark is a thing you did
    * or did not do just now, and letting it be applied to an arbitrary past day would
    * turn the record into something you could write rather than something you kept.
-   */
-  const checkCredit = useMemo(() => {
-    const now = new Date();
-    const date = checkDateFor(now);
-    return { date, inGrace: inGraceWindow(now), label: formatDayLabel(date) };
-    // `todayKey` is what makes this recompute at all: it reads the clock, which is not
-    // reactive, and the midnight tick is the only signal that the crediting day may
-    // have moved. eslint sees an unused dependency; it is the only live one.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [todayKey]);
-
-  /**
+   *
    * Everything tickable today, from both systems that produce such a thing.
    *
    * Routines and weekly goals stay separate everywhere else — different periods,
@@ -2546,7 +2532,7 @@ export default function App() {
    */
   const checkItems = useMemo(() => {
     const items: CheckItem[] = [];
-    const graceDate = checkCredit.date;
+    const graceDate = checkDay;
     const realDate = todayKey;
 
     // WHICH DAY EACH ITEM CREDITS, decided per item.
@@ -2601,7 +2587,7 @@ export default function App() {
     // which is not reactive, so eslint calls them unnecessary and they are the only
     // live dependencies of half this list.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [habits.templates, habits.completions, checkCredit.date, todayKey, week, weekEpoch]);
+  }, [habits.templates, habits.completions, checkDay, todayKey, week, weekEpoch]);
 
   /**
    * Tick or untick a checkmark.
@@ -2803,122 +2789,64 @@ export default function App() {
     [markDefs, dayMarks]
   );
 
-  const handleBuildDay = useCallback(() => {
+  const handleBuildDay = useCallback((extra: Task[] = []) => {
     const plan = plans[date];
-    if (!plan || plan.tasks.length === 0) return;
+    if (!plan) return;
+    // `extra` was typed and never queued, so it is added here rather than through a
+    // state update this callback would not see until after it had built without it.
+    const queue = [...plan.tasks, ...extra];
+    if (queue.length === 0) return;
+    for (const t of extra) record('task.add', { date, ref: t.id, a: t.duration });
 
-    const intakeFixed = plan.tasks.filter((t) => t.fixedTime != null);
-    const intakeFlex = plan.tasks.filter((t) => t.fixedTime == null);
-
-    const conflictsWithIntake = (start: number, end: number) =>
-      intakeFixed.some((t) => {
-        const fs = t.fixedTime!;
-        const fe = fs + t.duration;
-        return !(fe <= start || fs >= end);
-      });
-
-    // Auto blocks are scheduler-owned; drop them and let the build recompute.
-    const existing = plan.blocks.filter((b) => !b.auto);
-    const preserved = existing.filter((b) => !conflictsWithIntake(b.start, b.end));
-    const displaced: Task[] = existing
-      .filter((b) => conflictsWithIntake(b.start, b.end))
-      .map((b) => ({
-        id: b.id,
-        title: b.title,
-        duration: b.end - b.start,
-        category: b.category,
-        priority: 'normal' as const,
-        goalId: b.goalId,
-        templateId: b.templateId,
-        // Both of these have to survive the round trip. A rebuild turns every block
-        // back into a task and schedules it again, so anything not copied here is
-        // silently discarded by the act of rearranging the day — the note would
-        // vanish, and a block deliberately kept whole would come back in chunks.
-        notes: b.notes,
-        keepWhole: b.keepWhole,
-      }));
-
-    const result = buildSchedule(
-      // Ordered by deadline, not reordered by rule. The scheduler's own logic — the
-      // frog first, focus into the morning, chunking — is untouched; this only decides
-      // which of two otherwise equal candidates it considers earlier.
-      orderForScheduler([...intakeFixed, ...displaced, ...intakeFlex], todayKey),
-      effectiveStart(date, settings),
-      settings.workingEnd,
-      preserved,
-      schedulerRulesNow()
-    );
-
-    const completed = new Set(plan.blocks.filter((b) => b.completed).map((b) => b.id));
-    // Priority lives on the Task and is consumed by the scheduler; carrying it onto
-    // the Block is what lets effort be weighted after the fact.
-    const priorityOf = new Map(
-      [...intakeFixed, ...displaced, ...intakeFlex].map((t) => [t.id, t.priority])
-    );
-    const blocks = result.blocks.map((b) => {
-      const withPriority =
-        priorityOf.get(b.id) === 'high' ? { ...b, priority: 'high' as const } : b;
-      return completed.has(b.id) ? { ...withPriority, completed: true } : withPriority;
+    const { blocks, tasks, reasons } = buildDay({
+      blocks: plan.blocks,
+      tasks: queue,
+      date,
+      from: effectiveStart(date, settings),
+      workingEnd: settings.workingEnd,
+      rules: schedulerRulesNow(),
     });
 
     record('day.build', {
       date,
       a: blocks.filter((b) => !b.auto).length,
-      b: result.overflow.length,
+      b: tasks.length,
     });
-    mutateDay(date, (p) => ({ ...p, blocks, tasks: [] }), 'building the day');
-    setOverflow(result.overflow);
-    setOverflowReasons(result.reasons);
+    mutateDay(date, (p) => ({ ...p, blocks, tasks }), 'building the day');
+    setOverflow(tasks);
+    setOverflowReasons(reasons);
     setBuildPulse((n) => n + 1);
     warnIfMarked(date, blocks.filter((b) => !b.auto).length);
-  }, [plans, date, settings, schedulerRulesNow, mutateDay, warnIfMarked, todayKey]);
+  }, [plans, date, settings, schedulerRulesNow, mutateDay, warnIfMarked]);
 
   const handleRebuildFromNow = useCallback(() => {
     const plan = plans[date];
     if (!plan) return;
 
-    const completedBlocks = plan.blocks.filter((b) => b.completed);
-    const completedIds = new Set(completedBlocks.map((b) => b.id));
+    const from = effectiveStart(date, settings);
+    // After hours there is nowhere to rebuild into. Emptying the evening into the queue
+    // would be a strange answer to "rebuild", so say why and leave the day alone.
+    if (from >= settings.workingEnd) {
+      setToast('Your working hours are over for today. Extend them to rebuild.');
+      return;
+    }
+    if (!canReplan) return;
 
-    const reflow: Task[] = plan.blocks
-      .filter((b) => !b.completed && !b.auto)
-      .map((b) => ({
-        id: b.id,
-        title: b.title,
-        duration: b.end - b.start,
-        category: b.category,
-        priority: 'normal' as const,
-        goalId: b.goalId,
-        templateId: b.templateId,
-        // Both of these have to survive the round trip. A rebuild turns every block
-        // back into a task and schedules it again, so anything not copied here is
-        // silently discarded by the act of rearranging the day — the note would
-        // vanish, and a block deliberately kept whole would come back in chunks.
-        notes: b.notes,
-        keepWhole: b.keepWhole,
-      }));
+    const { blocks, tasks, reasons } = rebuildDay({
+      blocks: plan.blocks,
+      tasks: plan.tasks,
+      date,
+      from,
+      workingEnd: settings.workingEnd,
+      rules: schedulerRulesNow(),
+    });
 
-    const toPlace = [...plan.tasks, ...reflow];
-    if (toPlace.length === 0) return;
-
-    const result = buildSchedule(
-      toPlace,
-      effectiveStart(date, settings),
-      settings.workingEnd,
-      completedBlocks,
-      rules
-    );
-
-    const blocks = result.blocks.map((b) =>
-      completedIds.has(b.id) ? { ...b, completed: true } : b
-    );
-
-    mutateDay(date, (p) => ({ ...p, blocks, tasks: [] }), 'the rebuild');
-    setOverflow(result.overflow);
-    setOverflowReasons(result.reasons);
+    mutateDay(date, (p) => ({ ...p, blocks, tasks }), 'the rebuild');
+    setOverflow(tasks);
+    setOverflowReasons(reasons);
     setBuildPulse((n) => n + 1);
     warnIfMarked(date, blocks.filter((b) => !b.auto).length);
-  }, [plans, date, settings, rules, mutateDay, warnIfMarked]);
+  }, [plans, date, settings, canReplan, schedulerRulesNow, mutateDay, warnIfMarked]);
 
   // -------------------------------------------------------------------------
   // Block actions — all keyed by date, because the week grid spans seven days
@@ -3020,7 +2948,11 @@ export default function App() {
         b: daysBetween(from, to),
       });
       const incoming = { ...block, ...patch, moves: (block.moves ?? 0) + 1 };
-      const destination = plansRef.current[to]?.blocks ?? [];
+      if (!isPlanReadable(to)) {
+        setToast('That day\u2019s record can\u2019t be read, so nothing was moved into it.');
+        return;
+      }
+      const destination = (plansRef.current[to] ?? loadPlan(to)).blocks;
       const landing = reflowInsert(destination, incoming, settings.workingEnd);
       if (!landing.ok) {
         if (landing.message) setToast(landing.message);
@@ -3245,7 +3177,7 @@ export default function App() {
         setWeek((prev) => addGoalToWeek(prev, goal));
       } else {
         saveWeek(addGoalToWeek(loadWeek(goalsWeek), goal));
-        setGoalsWeek(goalsWeek); // force the memo to re-read
+        setWeekEpoch((n) => n + 1); // the memo reads storage; make it re-read
       }
     },
     [goalsWeek, week.week, recordWeekUndo]
@@ -3260,7 +3192,7 @@ export default function App() {
         setWeek((prev) => removeGoalFromWeek(prev, id));
       } else {
         saveWeek(removeGoalFromWeek(loadWeek(goalsWeek), id));
-        setGoalsWeek(goalsWeek);
+        setWeekEpoch((n) => n + 1);
       }
     },
     [goalsWeek, week.week, recordWeekUndo]
@@ -3296,7 +3228,7 @@ export default function App() {
         setWeek((prev) => setVoided(prev, goalId, voided));
       } else {
         saveWeek(setVoided(loadWeek(goalsWeek), goalId, voided));
-        setGoalsWeek(goalsWeek);
+        setWeekEpoch((n) => n + 1);
       }
     },
     [goalsWeek, week.week, recordWeekUndo]
@@ -3822,7 +3754,11 @@ export default function App() {
                   <IntakePanel
                     tasks={dayPlan.tasks}
                     today={todayKey}
-                    overflow={overflow}
+                    // Only what is still queued on THIS day, so paging away, undoing or
+                    // removing a task cannot leave a stale notice behind.
+                    overflow={overflow.filter((o) =>
+                      dayPlan.tasks.some((t) => t.id === o.id)
+                    )}
                     overflowReasons={overflowReasons}
                     categories={categories}
                     openGoals={openGoals}

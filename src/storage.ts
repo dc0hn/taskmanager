@@ -276,6 +276,8 @@ function normalizeTask(r: unknown): Task | null {
     // task ever saved to record a decision nobody made.
     keepWhole: t.keepWhole === true ? true : undefined,
     due: isDateKey(t.due) ? t.due : undefined,
+    remind: t.remind === true ? true : undefined,
+    moves: isFiniteNum(t.moves) && t.moves > 0 ? Math.floor(t.moves) : undefined,
     addedOn: isDateKey(t.addedOn) ? t.addedOn : undefined,
   };
 }

@@ -1,4 +1,5 @@
 import type { Block, Task } from './types';
+import { blockToTask } from './build';
 
 // ============================================================================
 // Clearing a day back to the intake
@@ -53,32 +54,10 @@ export function clearToIntake(blocks: Block[]): ClearResult {
       continue;
     }
     if (block.auto) continue;
-    returned.push(toTask(block));
+    returned.push(blockToTask(block));
   }
 
   return { kept, returned, pinnedKept };
-}
-
-/**
- * A scheduled block, back to being a thing with a length and no time.
- *
- * Every field the block was carrying comes with it. This is the same round trip the
- * rebuild does — and the same one that was silently dropping `notes`: a note that
- * survives rescheduling but not a clear would be a difference nobody could predict,
- * and it would only be noticed once the meeting link had already gone.
- */
-function toTask(block: Block): Task {
-  return {
-    id: block.id,
-    title: block.title,
-    duration: block.end - block.start,
-    category: block.category,
-    priority: block.priority ?? 'normal',
-    goalId: block.goalId,
-    templateId: block.templateId,
-    notes: block.notes,
-    keepWhole: block.keepWhole,
-  };
 }
 
 /** Whether a clear would move anything at all, for enabling the control. */
