@@ -2,6 +2,7 @@ import {
   DEFAULT_CATEGORIES,
   DEFAULT_DAY_MARKS,
   DEFAULT_SETTINGS,
+  DEFAULT_NOTIFY,
   MAX_NOTE_LENGTH,
 } from './types';
 import type {
@@ -24,6 +25,7 @@ import type {
   RecurrenceRule,
   RecurringCompletion,
   RecurringTask,
+  NotifySettings,
   Settings,
   StreakState,
   Task,
@@ -273,6 +275,8 @@ function normalizeTask(r: unknown): Task | null {
     // same thing to the scheduler, and writing the false would put a field on every
     // task ever saved to record a decision nobody made.
     keepWhole: t.keepWhole === true ? true : undefined,
+    due: isDateKey(t.due) ? t.due : undefined,
+    addedOn: isDateKey(t.addedOn) ? t.addedOn : undefined,
   };
 }
 
@@ -324,6 +328,9 @@ function normalizeBlock(r: unknown): Block | null {
     moves: isFiniteNum(b.moves) && b.moves > 0 ? Math.floor(b.moves) : undefined,
     notes: normalizeNotes(b.notes),
     keepWhole: b.keepWhole === true ? true : undefined,
+    remind: b.remind === true ? true : undefined,
+    due: isDateKey(b.due) ? b.due : undefined,
+    addedOn: isDateKey(b.addedOn) ? b.addedOn : undefined,
   };
 }
 
@@ -442,6 +449,33 @@ export function loadSettings(): Settings {
     workingStart: start,
     workingEnd: end,
     useInsightScheduling: parsed.useInsightScheduling === true,
+    notify: normalizeNotify(parsed.notify),
+  };
+}
+
+/**
+ * Reminder settings, each field defaulting OFF.
+ *
+ * A malformed record must never turn a notification ON — the failure mode of getting
+ * this wrong is the app interrupting someone who never asked, which is worse than any
+ * reminder that fails to arrive.
+ */
+function normalizeNotify(raw: unknown): NotifySettings {
+  if (!raw || typeof raw !== 'object') return DEFAULT_NOTIFY;
+  const n = raw as Record<string, unknown>;
+  const time = (v: unknown, fallback: number) =>
+    isFiniteNum(v) && v >= 0 && v < 1440 ? Math.round(v) : fallback;
+  return {
+    plan: n.plan === true,
+    planAt: time(n.planAt, DEFAULT_NOTIFY.planAt),
+    checks: n.checks === true,
+    checkAt: time(n.checkAt, DEFAULT_NOTIFY.checkAt),
+    blocks: n.blocks === true,
+    blockLead:
+      isFiniteNum(n.blockLead) && n.blockLead >= 0 && n.blockLead <= 120
+        ? Math.round(n.blockLead)
+        : DEFAULT_NOTIFY.blockLead,
+    closeOut: n.closeOut === true,
   };
 }
 

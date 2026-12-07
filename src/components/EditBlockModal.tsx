@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ExternalLink, Pin, PinOff, Trash2, X } from 'lucide-react';
+import { Bell, BellOff, ExternalLink, Pin, PinOff, Trash2, X } from 'lucide-react';
 import type { Block, CategoryDef } from '../types';
 import { MAX_NOTE_LENGTH } from '../types';
 import { linkify } from '../utils/linkify';
@@ -62,6 +62,7 @@ export default function EditBlockModal({
   const [category, setCategory] = useState(target?.block.category ?? 'other');
   const [pinned, setPinned] = useState(target?.block.pinned === true);
   const [notes, setNotes] = useState(target?.block.notes ?? '');
+  const [remind, setRemind] = useState(target?.block.remind === true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -107,6 +108,7 @@ export default function EditBlockModal({
         // absent when there is no note — the same shape the normaliser produces on
         // read, which keeps a saved-then-reloaded block equal to itself.
         notes: notes.trim() ? notes.slice(0, MAX_NOTE_LENGTH) : undefined,
+        remind: remind ? true : undefined,
       },
       moving ? date : undefined
     );
@@ -277,6 +279,31 @@ export default function EditBlockModal({
                   )}
                 </div>
                 <NoteLinks notes={notes} onFail={setError} />
+              </div>
+
+              <div>
+                <Label>Remind me</Label>
+                <button
+                  onClick={() => setRemind((v) => !v)}
+                  aria-pressed={remind}
+                  className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11.5px] font-medium transition-all"
+                  style={{
+                    background: remind ? 'var(--signal-dim)' : 'rgba(245,242,236,0.035)',
+                    border: `1px solid ${remind ? 'var(--signal-line)' : 'var(--rule-2)'}`,
+                    color: remind ? 'var(--signal)' : 'var(--bone-2)',
+                  }}
+                >
+                  {remind ? <Bell size={12} strokeWidth={2.2} /> : <BellOff size={12} strokeWidth={1.8} />}
+                  {remind ? 'Before it starts' : 'No reminder'}
+                </button>
+                <p className="text-[11px] text-bone-3 mt-1.5 leading-snug max-w-[46ch]">
+                  {/* Per block rather than for everything: a calendar that notified for
+                      every entry would be noise inside a day, and the entries worth
+                      interrupting for are a small minority of any plan. */}
+                  {remind
+                    ? 'A notification shortly before this starts. Set how early, and switch reminders on, in Working hours.'
+                    : 'Off. Only entries you switch this on for will ever notify you.'}
+                </p>
               </div>
 
               <AnimatePresence>

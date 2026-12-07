@@ -137,6 +137,12 @@ export type ProgressionEvent =
   | { type: 'BrassStaked'; stake: number }
   /** Shop state replaced wholesale: equip, unequip, a spent consumable. */
   | { type: 'ShopChanged'; shop: ShopState }
+  /** A repair already inspected and shown to the user. See the case body. */
+  | {
+      type: 'Repaired';
+      progress: UserProgress;
+      stats: Record<string, DailyStat>;
+    }
   /** Freezes returned to the run by a refill. */
   | { type: 'FreezesSet'; freezes: number }
   /** First run. Begin counting from today. */
@@ -440,6 +446,21 @@ export function progressionReducer(
           ...state,
           progress: { ...state.progress, brass: state.progress.brass + event.brass },
         },
+        moments: [],
+        changed: true,
+      };
+    }
+
+    case 'Repaired': {
+      // A repair that has already been inspected and shown. The reducer takes the
+      // RESULT rather than recomputing, so what lands is exactly what was displayed —
+      // recomputing here would open a gap between the two, and that gap is where a
+      // repair stops being trustworthy.
+      if (event.progress === state.progress && event.stats === state.dayStats) {
+        return UNCHANGED(state);
+      }
+      return {
+        state: { ...state, progress: event.progress, dayStats: event.stats },
         moments: [],
         changed: true,
       };

@@ -26,6 +26,8 @@ import type {
 } from '../types';
 import type { WeekOutcome } from '../types';
 import type { WeekReview } from '../goals';
+import type { Duplicate } from '../duplicates';
+import { describeRule } from '../recurrence';
 import {
   carryoverByCategory,
   STALE_DEFERRAL_THRESHOLD,
@@ -67,6 +69,9 @@ interface Props {
   onRemoveGoal: (id: string) => void;
   onSetVoided: (goalId: string, voided: boolean) => void;
   onSetCheckmark: (goalId: string, checkmark: boolean) => void;
+  /** Goals that name the same behaviour as an active routine. */
+  duplicates: Duplicate[];
+  onRemoveRoutine: (id: string) => void;
   onPullCarryover: (goalId: string) => void;
   onDropCarryover: (goalId: string) => void;
   onResizeCarryover: (goalId: string, residual: number) => void;
@@ -85,6 +90,8 @@ export default function GoalsView({
   onRemoveGoal,
   onSetVoided,
   onSetCheckmark,
+  duplicates,
+  onRemoveRoutine,
   onPullCarryover,
   onDropCarryover,
   onResizeCarryover,
@@ -649,6 +656,59 @@ export default function GoalsView({
             )}
           </div>
         </Section>
+
+        {/* ------------- tracked twice ------------- */}
+        {duplicates.length > 0 && (
+          <Section
+            title="Tracked twice"
+            count={duplicates.length}
+            hint="A goal and a routine naming the same thing. Keeping both is a fair choice — this only says so out loud."
+          >
+            <ul className="flex flex-col gap-2">
+              {duplicates.map((d) => (
+                <li
+                  key={d.name}
+                  className="px-3 py-2.5 rounded"
+                  style={{ background: 'var(--chassis-2)', border: '1px solid var(--rule-2)' }}
+                >
+                  <div className="flex items-baseline gap-2 flex-wrap">
+                    <span
+                      className="text-[13px] font-semibold"
+                      style={{ color: 'var(--bone-0)' }}
+                    >
+                      {d.name}
+                    </span>
+                    <span className="font-mono text-nano text-bone-3">
+                      goal {d.goal.target}/wk · routine {describeRule(d.routine.rule).toLowerCase()}
+                    </span>
+                  </div>
+                  <p className="text-[12px] text-ink-3 leading-snug mt-1 max-w-[62ch]">
+                    {d.sameCadence
+                      ? 'These ask for the same amount, so it is one habit with two streaks and two taps a day.'
+                      : 'A weekly floor and a daily rhythm are different questions — worth keeping both if you want each answered.'}
+                  </p>
+                  <div className="flex items-center gap-2 mt-2 flex-wrap">
+                    <button
+                      onClick={() => onRemoveGoal(d.goal.id)}
+                      className="btn-quiet text-[11.5px] font-medium px-2.5 h-7 rounded-md"
+                    >
+                      Keep the routine
+                    </button>
+                    <button
+                      onClick={() => onRemoveRoutine(d.routine.id)}
+                      className="btn-quiet text-[11.5px] font-medium px-2.5 h-7 rounded-md"
+                    >
+                      Keep the goal
+                    </button>
+                    <span className="font-mono text-nano text-bone-4">
+                      or leave both — this will keep saying so
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </Section>
+        )}
 
         {/* ------------- the record ------------- */}
         {history.length > 0 && (

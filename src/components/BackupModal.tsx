@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { exportAll, importAll, storeUsage } from '../storage';
+import type { RepairReport } from '../repair';
 import {
   backendAvailable,
   loadSnapshotRecord,
@@ -38,9 +39,20 @@ interface Props {
   today: string;
   onClose: () => void;
   onNotify: (message: string) => void;
+  /** Recompute every day and report drift. Changes nothing. */
+  onInspect: () => RepairReport;
+  /** Apply a report that has been shown. */
+  onApply: (report: RepairReport) => void;
 }
 
-export default function BackupModal({ open, today, onClose, onNotify }: Props) {
+export default function BackupModal({
+  open,
+  today,
+  onClose,
+  onNotify,
+  onInspect,
+  onApply,
+}: Props) {
   const [tab, setTab] = useState<'export' | 'import'>('export');
   const [paste, setPaste] = useState('');
   const [replace, setReplace] = useState(false);
@@ -187,7 +199,12 @@ export default function BackupModal({ open, today, onClose, onNotify }: Props) {
                   </button>
                 </div>
 
-                <SnapshotRow today={today} onNotify={onNotify} />
+                <SnapshotRow
+                  today={today}
+                  onNotify={onNotify}
+                  onInspect={onInspect}
+                  onApply={onApply}
+                />
               </>
             ) : (
               <>
@@ -262,15 +279,26 @@ export default function BackupModal({ open, today, onClose, onNotify }: Props) {
 function SnapshotRow({
   today,
   onNotify,
+  onInspect,
+  onApply,
 }: {
   today: string;
   onNotify: (message: string) => void;
+  onInspect: () => RepairReport;
+  onApply: (report: RepairReport) => void;
 }) {
   const [record, setRecord] = useState<SnapshotRecord>(() => loadSnapshotRecord());
   const [busy, setBusy] = useState<'write' | 'restore' | 'verify' | null>(null);
   // Measured once when the panel opens. It walks every key, so it must never be on a
   // render path — this component only mounts when the modal is shown.
   const [usage] = useState(() => storeUsage());
+  /**
+   * A repair that has been inspected but not applied.
+   *
+   * Shown before anything moves, always. A repair that acts before you have seen what
+   * it will do is indistinguishable from a bug — and this one moves your lifetime XP.
+   */
+  const [pending, setPending] = useState<RepairReport | null>(null);
   const [confirming, setConfirming] = useState(false);
 
   if (!backendAvailable()) {
@@ -292,6 +320,17 @@ function SnapshotRow({
     onNotify(outcome.message);
   }
 
+  async function doRepair() {
+    const report = onInspect();
+    if (report.drift.length === 0) {
+      onNotify(
+        `Checked ${report.checked} ${report.checked === 1 ? 'day' : 'days'} — everything matches. Nothing changed.`
+      );
+      return;
+    }
+    setPending(report);
+  }
+
   async function doVerify() {
     setBusy('verify');
     const outcome = await verifySnapshot(false);
@@ -309,6 +348,72 @@ function SnapshotRow({
 
   return (
     <div className="mt-4 pt-3" style={{ borderTop: '1px solid var(--rule-1)' }}>
+      {/* The repair. Recomputes each day from its blocks with the same pure function
+          the app scores with, so it cannot introduce a difference of its own. */}
+      <div className="mb-3">
+        <div className="flex items-baseline gap-2 flex-wrap">
+          <span className="font-mono text-[10.5px] text-bone-2 tracking-wide">
+            CHECK THE RECORD
+          </span>
+          <button
+            onClick={() => void doRepair()}
+            className="btn-quiet font-mono text-[10.5px] px-2.5 h-7 rounded"
+            title="Recompute every day from its blocks and report anything that disagrees."
+          >
+            Check
+          </button>
+        </div>
+        {pending && (
+          <div
+            className="mt-2 px-3 py-2.5 rounded"
+            style={{ background: 'var(--chassis-2)', border: '1px solid var(--signal-line)' }}
+          >
+            <div className="text-[12.5px]" style={{ color: 'var(--bone-0)' }}>
+              {pending.drift.length}{' '}
+              {pending.drift.length === 1 ? 'day disagrees' : 'days disagree'} with a
+              fresh reckoning.
+            </div>
+            <ul className="mt-1.5 flex flex-col gap-0.5">
+              {pending.drift.slice(0, 6).map((d) => (
+                <li key={d.date} className="font-mono text-[10.5px] text-bone-3 tnum">
+                  {d.date} · stored {d.storedXp} XP, actual {d.actualXp}
+                </li>
+              ))}
+            </ul>
+            <div
+              className="font-mono text-[10.5px] mt-1.5"
+              style={{ color: pending.xpDelta < 0 ? 'var(--bad)' : 'var(--good)' }}
+            >
+              Applying moves your total by {pending.xpDelta > 0 ? '+' : ''}
+              {pending.xpDelta.toLocaleString()} XP.
+            </div>
+            <p className="font-mono text-[9.5px] text-bone-4 mt-1 leading-relaxed">
+              One-off award XP is not recomputed — the ledger records which awards were
+              granted, never what each paid, so it cannot be re-derived without
+              repricing history.
+            </p>
+            <div className="flex items-center gap-2 mt-2">
+              <button
+                onClick={() => {
+                  onApply(pending);
+                  setPending(null);
+                  onNotify('Record repaired.');
+                }}
+                className="btn-primary font-mono text-[10.5px] px-2.5 h-7 rounded"
+              >
+                Apply
+              </button>
+              <button
+                onClick={() => setPending(null)}
+                className="btn-quiet font-mono text-[10.5px] px-2.5 h-7 rounded"
+              >
+                Leave it
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="flex items-baseline justify-between gap-3 flex-wrap">
         <div className="min-w-0">
           <div className="font-mono text-[10.5px] text-bone-2 tracking-wide">

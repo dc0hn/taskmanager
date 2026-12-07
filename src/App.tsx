@@ -52,6 +52,7 @@ import type {
   DayPlan,
   HabitStore,
   RecurringTask,
+  NotifySettings,
   Settings,
   AwardPayout,
   DisciplineId,
@@ -216,6 +217,22 @@ import {
   reflowRemove,
 } from './reflow';
 import { clearToIntake, hasClearableBlocks } from './unschedule';
+import { findDuplicates } from './duplicates';
+import { orderForScheduler } from './backlog';
+import {
+  apply as applyRepair,
+  inspect as inspectRecord,
+  type RepairReport,
+} from './repair';
+import { remindersFor } from './reminders';
+import { clearFired, sendReminders } from './utils/notify';
+import UsualDayCard from './components/UsualDayCard';
+import {
+  shouldOfferUsual,
+  toTask as toUsualTask,
+  usualDay,
+  type UsualItem,
+} from './usual';
 import StudyView from './components/StudyView';
 import CheckmarkStrip, { type CheckItem } from './components/CheckmarkStrip';
 import { buildBriefing, parseFindings } from './study/briefing';
@@ -293,6 +310,60 @@ function formatDayLabel(dateKey: string): string {
     day: 'numeric',
     month: 'short',
   });
+}
+
+/**
+ * One reminder setting: a switch, a description, and a time if it needs one.
+ *
+ * The time input only appears once the switch is on. A time sitting there for something
+ * disabled invites the reading that it will fire anyway.
+ */
+function NotifyRow({
+  on,
+  onToggle,
+  label,
+  hint,
+  time,
+  onTime,
+  children,
+}: {
+  on: boolean;
+  onToggle: (v: boolean) => void;
+  label: string;
+  hint: string;
+  time?: number;
+  onTime?: (v: number) => void;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-start gap-2.5 mb-3">
+      <input
+        type="checkbox"
+        checked={on}
+        onChange={(e) => onToggle(e.target.checked)}
+        className="mt-0.5 shrink-0"
+      />
+      <div className="min-w-0 flex-1">
+        <span className="text-[12.5px] text-ink-1 block">{label}</span>
+        <span className="text-[11px] text-ink-3 block leading-relaxed mt-0.5">{hint}</span>
+        {on && (children || (time != null && onTime)) && (
+          <div className="mt-1.5">
+            {children ?? (
+              <input
+                type="time"
+                value={minutesTo24h(time!)}
+                onChange={(e) => {
+                  const v = parse24h(e.target.value);
+                  if (v != null) onTime!(v);
+                }}
+                className="input font-mono text-[12px] px-2 py-1 tnum focus:outline-none"
+              />
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function minutesSinceMidnightOf(dayKey: string): number {
@@ -2179,6 +2250,17 @@ export default function App() {
    * which is not reactive — without it a goal switched to a checkmark would not appear
    * on the day until something else happened to reload the record.
    */
+  /**
+   * Goals that name the same behaviour as an active routine.
+   *
+   * Read off the week being VIEWED rather than the current one, so paging back shows
+   * what was true then instead of judging an old week by today's routines.
+   */
+  const duplicates = useMemo(
+    () => findDuplicates(goalsWeekRecord.goals, habits.templates),
+    [goalsWeekRecord, habits.templates]
+  );
+
   const handleSetGoalCheckmark = useCallback(
     (goalId: string, checkmark: boolean) => {
       recordWeekUndo(goalsWeek, 'that goal change');
@@ -2331,6 +2413,41 @@ export default function App() {
     () => checksOn(habits.completions, date) + goalChecksOn(loadWeek(toWeekKey(date)).credits, date),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [habits.completions, date, week, weekEpoch]
+  );
+
+  /**
+   * Check the record against the plans it was derived from.
+   *
+   * Reads every STORED plan rather than the loaded window — a repair that only checked
+   * the days already on screen would report a clean record while missing the drift.
+   */
+  const handleInspectRecord = useCallback(
+    () =>
+      inspectRecord({
+        today: todayKey,
+        startedOn: progress.startedOn,
+        dates: listPlanDates(),
+        stats: dayStats,
+        blocksFor: (d) => loadPlan(d).blocks,
+        categories,
+        modifiersFor: (d) => modifiersRef.current[d] ?? NO_MODIFIERS,
+      }),
+    [todayKey, progress.startedOn, dayStats, categories]
+  );
+
+  const handleApplyRepair = useCallback(
+    (report: RepairReport) => {
+      const out = applyRepair(
+        progress,
+        dayStats,
+        report,
+        (d) => loadPlan(d).blocks,
+        categories,
+        (d) => modifiersRef.current[d] ?? NO_MODIFIERS
+      );
+      dispatch({ type: 'Repaired', progress: out.progress, stats: out.stats });
+    },
+    [progress, dayStats, categories]
   );
 
   /** Is there anything a clear would actually move? */
@@ -2497,6 +2614,47 @@ export default function App() {
     checkItemsRef.current = checkItems;
   });
 
+  /**
+   * Keep the Rust scheduler's list in step with the day.
+   *
+   * The list is REPLACED rather than appended to, so a reminder switched off in
+   * settings, a block ticked, or a checkmark done cannot survive in the scheduler —
+   * the frontend recomputes the whole answer and hands it over. Rust remembers which
+   * ids have already fired, so re-sending is free.
+   *
+   * Scheduled there rather than here because a hidden WKWebView has its timers
+   * throttled hard by macOS: a `setTimeout` for 8:30am set the night before would not
+   * fire on time, or at all.
+   */
+  useEffect(() => {
+    const anyOn =
+      settings.notify.plan ||
+      settings.notify.checks ||
+      settings.notify.blocks ||
+      settings.notify.closeOut;
+
+    const list = anyOn
+      ? remindersFor({
+          date: todayKey,
+          notify: settings.notify,
+          blocks: plans[todayKey]?.blocks ?? [],
+          checkmarks: checkItems.map((i) => ({
+            label: i.label,
+            done: i.done >= i.perDay,
+          })),
+          workingEnd: settings.workingEnd,
+          nowSeconds: Math.floor(Date.now() / 1000),
+        })
+      : [];
+
+    void sendReminders(list);
+  }, [settings.notify, settings.workingEnd, todayKey, plans, checkItems]);
+
+  /** Midnight clears what has fired, so a daily cue fires again tomorrow. */
+  useEffect(() => {
+    void clearFired();
+  }, [todayKey]);
+
   const handleToggleCheck = useCallback(
     (id: string, on: boolean) => {
       // The item's own crediting day, not a freshly computed one — they can differ,
@@ -2560,6 +2718,44 @@ export default function App() {
     },
     [date, mutateDay]
   );
+
+  /**
+   * The return proposal, and whether to offer it.
+   *
+   * Reads the plans already in memory rather than the whole archive — the loaded
+   * window covers the current month and the visible weeks, which is where anything
+   * that repeats will be. Walking every stored plan to build a suggestion would be the
+   * most expensive thing on the render path for the least certain payoff.
+   */
+  const [usualDismissed, setUsualDismissed] = useState(false);
+
+  const loadedPlans = useMemo(
+    () => Object.values(plans).map((p) => ({ date: p.date, blocks: p.blocks })),
+    [plans]
+  );
+
+  const offerUsual = useMemo(
+    () =>
+      !usualDismissed &&
+      date === todayKey &&
+      shouldOfferUsual(loadedPlans, todayKey, dayPlan.blocks),
+    [usualDismissed, date, todayKey, loadedPlans, dayPlan.blocks]
+  );
+
+  const usualItems = useMemo(
+    () => (offerUsual ? usualDay(loadedPlans, review.goals) : []),
+    [offerUsual, loadedPlans, review.goals]
+  );
+
+  const handleBuildUsual = useCallback(
+    (chosen: UsualItem[]) => {
+      handleAddTasks(chosen.map(toUsualTask));
+      setUsualDismissed(true);
+      setToast(`${chosen.length} added. Adjust anything, then build your day.`);
+    },
+    [handleAddTasks]
+  );
+
 
   const handleUpdateTask = useCallback(
     (id: string, patch: Partial<Task>) => {
@@ -2632,7 +2828,10 @@ export default function App() {
       }));
 
     const result = buildSchedule(
-      [...intakeFixed, ...displaced, ...intakeFlex],
+      // Ordered by deadline, not reordered by rule. The scheduler's own logic — the
+      // frog first, focus into the morning, chunking — is untouched; this only decides
+      // which of two otherwise equal candidates it considers earlier.
+      orderForScheduler([...intakeFixed, ...displaced, ...intakeFlex], todayKey),
       effectiveStart(date, settings),
       settings.workingEnd,
       preserved,
@@ -2661,7 +2860,7 @@ export default function App() {
     setOverflowReasons(result.reasons);
     setBuildPulse((n) => n + 1);
     warnIfMarked(date, blocks.filter((b) => !b.auto).length);
-  }, [plans, date, settings, schedulerRulesNow, mutateDay, warnIfMarked]);
+  }, [plans, date, settings, schedulerRulesNow, mutateDay, warnIfMarked, todayKey]);
 
   const handleRebuildFromNow = useCallback(() => {
     const plan = plans[date];
@@ -3598,8 +3797,20 @@ export default function App() {
                     the whole reason this doesn't need to be a second card. */}
                 <div className="min-h-0 overflow-y-auto thin-scroll xl:pl-6 xl:ml-6 xl:border-l xl:border-rule-2">
                   <ProgressWheel blocks={dayPlan.blocks} checks={checksOnDate} />
+                  {offerUsual && (
+                    <UsualDayCard
+                      // Remount when the proposal changes, so a new day's list arrives
+                      // fully chosen rather than inheriting yesterday's ticks.
+                      key={usualItems.map((i) => i.key).join('|')}
+                      items={usualItems}
+                      categories={categories}
+                      onBuild={handleBuildUsual}
+                      onDismiss={() => setUsualDismissed(true)}
+                    />
+                  )}
                   <IntakePanel
                     tasks={dayPlan.tasks}
+                    today={todayKey}
                     overflow={overflow}
                     overflowReasons={overflowReasons}
                     categories={categories}
@@ -3660,6 +3871,8 @@ export default function App() {
               onRemoveGoal={handleRemoveGoal}
               onSetVoided={handleSetVoided}
               onSetCheckmark={handleSetGoalCheckmark}
+              duplicates={duplicates}
+              onRemoveRoutine={handleRemoveRoutine}
               onPullCarryover={handlePullCarryover}
               onDropCarryover={handleDropCarryover}
               onResizeCarryover={handleResizeCarryover}
@@ -3805,6 +4018,8 @@ export default function App() {
         today={todayKey}
         onClose={() => setBackupOpen(false)}
         onNotify={setToast}
+        onInspect={handleInspectRecord}
+        onApply={handleApplyRepair}
       />
 
       {/* The reward layer. Three sizes, deliberately unequal — see XpToast. */}
@@ -3921,6 +4136,9 @@ function WorkingHoursModal({
   const [start, setStart] = useState(minutesTo24h(settings.workingStart));
   const [end, setEnd] = useState(minutesTo24h(settings.workingEnd));
   const [useInsights, setUseInsights] = useState(settings.useInsightScheduling);
+  const [notify, setNotify] = useState<NotifySettings>(settings.notify);
+  const setN = <K extends keyof NotifySettings>(k: K, v: NotifySettings[K]) =>
+    setNotify((prev) => ({ ...prev, [k]: v }));
 
   useEffect(() => {
     setStart(minutesTo24h(settings.workingStart));
@@ -3947,7 +4165,7 @@ function WorkingHoursModal({
       onError('The end of your working day has to come after the start.');
       return;
     }
-    onSave({ workingStart: s, workingEnd: e, useInsightScheduling: useInsights });
+    onSave({ workingStart: s, workingEnd: e, useInsightScheduling: useInsights, notify });
     onClose();
   }
 
@@ -4045,6 +4263,59 @@ function WorkingHoursModal({
                 </span>
               </span>
             </label>
+
+            {/* Reminders.
+                Everything here is off until switched on, and every one is a time the
+                person picked. There is no nudge the app decided to send. */}
+            <div className="mt-5 pt-4" style={{ borderTop: '1px solid var(--rule-1)' }}>
+              <div className="legend mb-1">Reminders</div>
+              <p className="text-[11px] text-ink-3 leading-relaxed mb-3 max-w-[52ch]">
+                Almanac has to be running to remind you. Closing the window keeps it in the
+                menu bar; quitting from there stops everything below.
+              </p>
+
+              <NotifyRow
+                on={notify.plan}
+                onToggle={(v) => setN('plan', v)}
+                label="Plan the day"
+                hint="One cue, only on a day with nothing on it yet."
+                time={notify.planAt}
+                onTime={(v) => setN('planAt', v)}
+              />
+              <NotifyRow
+                on={notify.checks}
+                onToggle={(v) => setN('checks', v)}
+                label="Unticked checkmarks"
+                hint="One notification listing whatever is still open."
+                time={notify.checkAt}
+                onTime={(v) => setN('checkAt', v)}
+              />
+              <NotifyRow
+                on={notify.closeOut}
+                onToggle={(v) => setN('closeOut', v)}
+                label="Close out the day"
+                hint="At the end of your working hours, if anything is unticked."
+              />
+              <NotifyRow
+                on={notify.blocks}
+                onToggle={(v) => setN('blocks', v)}
+                label="Before a block starts"
+                hint="Only for blocks you switch it on for, one at a time, in the entry editor."
+              >
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={String(notify.blockLead)}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v >= 0 && v <= 120) setN('blockLead', Math.round(v));
+                    }}
+                    inputMode="numeric"
+                    className="input w-12 font-mono text-[12px] px-1.5 py-1 tnum focus:outline-none"
+                  />
+                  <span className="text-[11px] text-ink-3">min before</span>
+                </div>
+              </NotifyRow>
+            </div>
 
             <div className="flex justify-end gap-2 mt-5">
               <button

@@ -132,6 +132,28 @@ export interface Task {
   /** Free text carried onto every block this task becomes. See `Block.notes`. */
   notes?: string;
   /**
+   * The day this must be done by. A date key, or absent.
+   *
+   * Distinct from `fixedTime`, which says WHEN in a day something sits. A deadline says
+   * which day it must not pass, and says nothing about the hour — most work with a
+   * deadline has no natural slot, which is exactly why it drifts.
+   *
+   * Nothing here punishes a missed one. It is surfaced, sorted earlier, and reported
+   * as overdue; the app does not have opinions about your clients.
+   */
+  due?: string;
+  /**
+   * The day this entered the queue.
+   *
+   * Without it a task typed three weeks ago and one typed this morning are
+   * indistinguishable, so nothing can say how long an intention has been waiting.
+   * Goals already get this pressure from `deferrals`; loose tasks had none.
+   *
+   * Absent on every task created before this existed — treated as unknown age, never
+   * as new, so nothing suddenly looks urgent because the field arrived.
+   */
+  addedOn?: string;
+  /**
    * Schedule this as ONE block of exactly `duration`, however long that is.
    *
    * Long focus work is otherwise split into ~90-minute chunks with a break between,
@@ -193,6 +215,18 @@ export interface Block {
    * the number meaningless.
    */
   moves?: number;
+  /** Carried from the Task, so a deadline survives being scheduled. */
+  due?: string;
+  /** Carried from the Task. See `Task.addedOn`. */
+  addedOn?: string;
+  /**
+   * Ask for a reminder before this block starts.
+   *
+   * Opt-in per block rather than on by default: a calendar that notified for every
+   * entry would be noise within a day, and the blocks worth interrupting for are a
+   * small minority of any plan.
+   */
+  remind?: boolean;
   /**
    * Free text attached to the entry — a meeting link, a dial-in, a thought to keep
    * with the thing it belongs to.
@@ -849,12 +883,46 @@ export interface Settings {
    * accumulated would be hard to trust and harder to debug.
    */
   useInsightScheduling: boolean;
+  /**
+   * Reminders. All off by default, and each one is a time YOU set — nothing here
+   * decides on its own that you should hear from the app.
+   *
+   * A reminder can only fire while Almanac is running, which is why closing the window
+   * hides it to the menu bar rather than quitting. Quit from there and nothing fires.
+   */
+  notify: NotifySettings;
 }
+
+export interface NotifySettings {
+  /** One cue a day to plan, at `planAt`. */
+  plan: boolean;
+  /** Minutes since midnight. */
+  planAt: number;
+  /** Unticked checkmarks, at `checkAt`. */
+  checks: boolean;
+  checkAt: number;
+  /** This many minutes before a block that asked for a reminder. */
+  blocks: boolean;
+  blockLead: number;
+  /** Unticked blocks at the end of the working day. */
+  closeOut: boolean;
+}
+
+export const DEFAULT_NOTIFY: NotifySettings = {
+  plan: false,
+  planAt: 8 * 60 + 30,
+  checks: false,
+  checkAt: 20 * 60,
+  blocks: false,
+  blockLead: 10,
+  closeOut: false,
+};
 
 export const DEFAULT_SETTINGS: Settings = {
   workingStart: 8 * 60,
   workingEnd: 19 * 60,
   useInsightScheduling: false,
+  notify: DEFAULT_NOTIFY,
 };
 
 // Note: the week deliberately always starts on Monday, and is not configurable.

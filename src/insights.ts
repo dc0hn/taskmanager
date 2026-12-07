@@ -109,7 +109,7 @@ export const INSIGHTS: InsightRule[] = [
     requirement: '20 timed completions',
     target: 20,
     glyph: 'early-bird',
-    xpUnlock: 120,
+    xpUnlock: 80,
     xpRead: 60,
     progress: (c) => stamped(c).length,
     compute: (c) => {
@@ -148,7 +148,7 @@ export const INSIGHTS: InsightRule[] = [
     requirement: '25 timed completions',
     target: 25,
     glyph: 'focus-marathon',
-    xpUnlock: 140,
+    xpUnlock: 90,
     xpRead: 60,
     progress: (c) => stamped(c).length,
     compute: (c) => {
@@ -202,7 +202,7 @@ export const INSIGHTS: InsightRule[] = [
     requirement: '8 blocks moved at least once',
     target: 8,
     glyph: 'finally',
-    xpUnlock: 140,
+    xpUnlock: 90,
     xpRead: 60,
     progress: (c) => allBlocks(c).filter((e) => (e.block.moves ?? 0) > 0).length,
     compute: (c) => {
@@ -237,7 +237,7 @@ export const INSIGHTS: InsightRule[] = [
     requirement: '30 recorded days',
     target: 30,
     glyph: 'big-day',
-    xpUnlock: 160,
+    xpUnlock: 105,
     xpRead: 60,
     progress: (c) => Object.keys(c.stats).length,
     compute: (c) => {
@@ -292,7 +292,7 @@ export const INSIGHTS: InsightRule[] = [
     requirement: '21 recorded days',
     target: 21,
     glyph: 'weekday-five',
-    xpUnlock: 100,
+    xpUnlock: 65,
     xpRead: 60,
     progress: (c) => Object.keys(c.stats).length,
     compute: (c) => {
@@ -334,7 +334,7 @@ export const INSIGHTS: InsightRule[] = [
     requirement: '40 blocks planned',
     target: 40,
     glyph: 'heavy-lifter',
-    xpUnlock: 140,
+    xpUnlock: 90,
     xpRead: 60,
     progress: (c) => allBlocks(c).length,
     compute: (c) => {
@@ -386,7 +386,7 @@ export const INSIGHTS: InsightRule[] = [
     requirement: '30 timed completions',
     target: 30,
     glyph: 'flawless',
-    xpUnlock: 120,
+    xpUnlock: 80,
     xpRead: 60,
     progress: (c) => stamped(c).length,
     compute: (c) => {
@@ -428,7 +428,7 @@ export const INSIGHTS: InsightRule[] = [
     requirement: '25 recorded days',
     target: 25,
     glyph: 'dawn-patrol',
-    xpUnlock: 160,
+    xpUnlock: 105,
     xpRead: 60,
     progress: (c) => Object.keys(c.stats).length,
     compute: (c) => {

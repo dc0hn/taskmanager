@@ -19,6 +19,7 @@ import {
 import { categoryColors, colorsFor } from '../utils/color';
 import { format12h, formatDuration } from '../utils/time';
 import { uid } from '../utils/id';
+import { byUrgency, describeDue, describeWaiting, standingFor } from '../backlog';
 import SuggestionChips from './SuggestionChips';
 
 // ============================================================================
@@ -44,6 +45,8 @@ const MAX_TASK_MINUTES = 24 * 60;
 
 interface Props {
   tasks: Task[];
+  /** Today, for stamping a new task's age and reading deadlines against. */
+  today: string;
   overflow: Task[];
   /** Why each overflowed task didn't fit, keyed by task id. */
   overflowReasons: Record<string, string>;
@@ -62,6 +65,7 @@ interface Props {
 
 function IntakePanel({
   tasks,
+  today,
   overflow,
   overflowReasons,
   categories,
@@ -103,6 +107,9 @@ function IntakePanel({
       if (!parsed.title) continue;
       newTasks.push({
         id: uid(),
+        // Stamped on entry. Without it a task typed three weeks ago and one typed this
+        // morning are indistinguishable, and nothing can say how long it has waited.
+        addedOn: today,
         title: parsed.title,
         duration: parsed.duration ?? 60,
         // An inline #token wins; otherwise the selected chip.
@@ -220,6 +227,8 @@ function IntakePanel({
 
         {/* Capped rather than flex-filled, so a long queue scrolls itself
             instead of stretching the sidebar. */}
+        {/* Most pressing first. This orders the LIST and the scheduler's input; the
+            scheduler's own rules are untouched. */}
         <div className="max-h-[340px] overflow-y-auto thin-scroll -mx-1 px-1">
           {tasks.length === 0 ? (
             <p className="text-body-sm text-bone-3 py-6 text-center leading-relaxed">
@@ -230,7 +239,7 @@ function IntakePanel({
           ) : (
             <ul className="space-y-1.5">
               <AnimatePresence initial={false}>
-                {tasks.map((t) => {
+                {byUrgency(tasks, today).map(({ task: t }) => {
                   const c = categoryColors(t.category, categories);
                   const cat = sorted.find((x) => x.id === t.category);
                   return (
@@ -298,6 +307,26 @@ function IntakePanel({
                             {t.fixedTime != null && (
                               <span>· {format12h(t.fixedTime)}</span>
                             )}
+                            {/* Urgency, stated and never scored. A missed deadline is
+                                information about a week; turning it into lost XP would
+                                make the app an unpleasant place to record bad news —
+                                which is exactly when recording it matters most. */}
+                            {(() => {
+                              const st = standingFor(t, today);
+                              const label = describeDue(st.dueIn);
+                              if (!label) return null;
+                              const colour =
+                                st.urgency === 'overdue'
+                                  ? 'var(--bad)'
+                                  : st.urgency === 'today'
+                                    ? 'var(--signal)'
+                                    : 'var(--bone-3)';
+                              return <span style={{ color: colour }}>· {label}</span>;
+                            })()}
+                            {(() => {
+                              const w = describeWaiting(standingFor(t, today).waiting);
+                              return w ? <span className="text-bone-4">· {w}</span> : null;
+                            })()}
                           </div>
                         </div>
                         <div className="flex items-center gap-0.5 opacity-40 group-hover:opacity-100 transition-opacity">
@@ -570,6 +599,27 @@ function TaskEditor({
       </div>
 
       <div>
+        {/* A deadline, distinct from a fixed time. `fixedTime` says where in a day
+            something sits; this says which day it must not pass, and most work with a
+            deadline has no natural slot — which is exactly why it drifts. */}
+        <Label>Due by</Label>
+        <div className="flex items-center gap-2 mb-2.5">
+          <input
+            type="date"
+            value={task.due ?? ''}
+            onChange={(e) => onChange({ due: e.target.value || undefined })}
+            className="input font-mono text-body-sm px-2 py-1.5 tnum focus:outline-none"
+          />
+          {task.due && (
+            <button
+              onClick={() => onChange({ due: undefined })}
+              className="text-micro text-ink-3 hover:text-ink-0 px-1.5 py-1 rounded transition-colors"
+            >
+              clear
+            </button>
+          )}
+        </div>
+
         <Label>Notes</Label>
         <textarea
           value={task.notes ?? ''}
